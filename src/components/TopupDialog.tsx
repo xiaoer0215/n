@@ -274,7 +274,7 @@ export const TopupDialog: React.FC<TopupDialogProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 top-11 z-[120] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-md"
+      className="fixed inset-0 top-11 z-[120] flex items-center justify-center bg-slate-950/60 p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !paying) onClose();
       }}

@@ -117,7 +117,12 @@ html.dark .text-slate-400 {
 /* Shared control geometry: compact corners, including legacy panels and portals. */
 .app-frame {
   overflow: clip !important;
+  background-color: Canvas;
+  color-scheme: light;
 }
+
+html.dark .app-frame { color-scheme: dark; }
+.provider-page > ul, .provider-page > section { background: Canvas; color: CanvasText; }
 
 [class*="rounded"],
 button,

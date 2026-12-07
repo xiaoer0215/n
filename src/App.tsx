@@ -19,13 +19,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import ConfigChangeNotice from "./components/ConfigChangeNotice";
 import { IconButton } from "./components/ui/IconButton";
-import {
-  BrandLogo,
-  OpenAIIcon,
-  ClaudeIcon,
-  WorkbuddyIcon,
-  AccioWorkIcon,
-} from "./components/BrandIcons";
+import { BrandLogo } from "./components/BrandIcons";
 import { ChatGPTPanel } from "./components/ChatGPTPanel";
 import { ClaudePanel } from "./components/ClaudePanel";
 import { WorkbuddyPanel } from "./components/WorkbuddyPanel";
@@ -37,11 +31,16 @@ import { LoginModal } from "./components/auth/LoginModal";
 import { TokenSelectModal } from "./components/auth/TokenSelectModal";
 import AppSidebar, { type AppSection } from "./components/AppSidebar";
 import WorkspaceTabs from "./components/WorkspaceTabs";
+import WorkspaceToolSwitcher from "./components/WorkspaceToolSwitcher";
+import { readWorkspaceTool, workspaceUrl } from "./lib/workspace-navigation";
+import { needsSiteLogin } from "./lib/account-access";
+import TokenAccessDialog from "./components/TokenAccessDialog";
+import WebsiteImportDialog from "./components/WebsiteImportDialog";
 import ScrollToTop from "./components/ScrollToTop";
 import AccountOverview from "./components/AccountOverview";
 import ToolsOverview from "./components/ToolsOverview";
+import ToolIntegrationPanel from "./components/ToolIntegrationPanel";
 import TopupDialog from "./components/TopupDialog";
-import PricingPanel from "./components/PricingPanel";
 import UsageLogsPanel from "./components/UsageLogsPanel";
 import WalletBillsPanel from "./components/WalletBillsPanel";
 import SecurityPanel from "./components/SecurityPanel";
@@ -55,6 +54,7 @@ import { ThemeToggle } from "./components/ThemeToggle";
 import { useTheme } from "./components/theme-provider";
 import { AuroraBackground } from "./components/react-bits/AuroraBackground";
 import { cn } from "./lib/utils";
+import { TOOL_CATALOG_FALLBACK } from "./lib/tool-registry";
 import {
   checkBobApiNetwork,
   openUrl,
@@ -71,7 +71,19 @@ type Tab =
   | "workbuddy"
   | "acciowork"
   | "paths"
-  | "pricing"
+  | "claude_desktop"
+  | "gemini_cli"
+  | "grok_build"
+  | "opencode"
+  | "openclaw"
+  | "pi"
+  | "minimax_code"
+  | "kimi_code"
+  | "deepseek_harness"
+  | "antigravity"
+  | "copilot_cli"
+  | "codebuddy"
+  | "zcode"
   | "usage"
   | "wallet"
   | "security"
@@ -84,6 +96,29 @@ type NetworkState = "checking" | "reachable" | "unreachable";
 const toolTabs = ["tools", "paths"] as const;
 const isToolsTab = (value: string) =>
   (toolTabs as readonly string[]).includes(value);
+const integrationTabIds = TOOL_CATALOG_FALLBACK.filter(
+  (tool) =>
+    !["codex", "claude_code", "workbuddy", "acciowork"].includes(tool.id),
+).map((tool) => tool.id);
+const isIntegrationTab = (value: string) => integrationTabIds.includes(value);
+const isWorkspaceTab = (value: string) =>
+  [
+    "chatgpt",
+    "claude",
+    "workbuddy",
+    "acciowork",
+    ...integrationTabIds,
+  ].includes(value);
+const workspaceTabId: Record<string, string> = {
+  claude_code: "claude",
+  codex: "chatgpt",
+};
+const workspaceTabs = TOOL_CATALOG_FALLBACK.map((tool) => ({
+  id: workspaceTabId[tool.id] ?? tool.id,
+  toolId: tool.id,
+  label: tool.name,
+  capability: tool.capability,
+}));
 
 const mockWindow = {
   isMaximized: async () => false,
@@ -110,13 +145,14 @@ export default function App() {
 function AppContent() {
   useLocale();
   const [tab, setTab] = useState<Tab>(() => {
+    const selected = readWorkspaceTool(new URL(window.location.href), workspaceTabs);
+    if (selected) return selected.id as Tab;
     const page = getPreferences().startPage;
     return page === "workspace" ? "chatgpt" : page;
   });
   const { preferences } = usePreferences();
   const mainRef = useRef<HTMLElement>(null);
   const isListPage =
-    tab === "pricing" ||
     tab === "usage" ||
     tab === "wallet" ||
     tab === "keys" ||
@@ -126,9 +162,7 @@ function AppContent() {
   >("account");
   const [lastToolsTab, setLastToolsTab] = useState<Tab>("tools");
   const section: AppSection =
-    tab === "pricing"
-      ? "models"
-      : tab === "keys"
+    tab === "keys"
         ? "keys"
         : tab === "usage"
           ? "keys"
@@ -144,6 +178,7 @@ function AppContent() {
   const [lastAgentTab, setLastAgentTab] = useState<
     "chatgpt" | "claude" | "workbuddy" | "acciowork"
   >("chatgpt");
+  const [lastWorkspaceTab, setLastWorkspaceTab] = useState<Tab>("chatgpt");
   const [networkState, setNetworkState] = useState<NetworkState>("checking");
   const [toolsOpen, setToolsOpen] = useState(false);
   const [topupOpen, setTopupOpen] = useState(false);
@@ -173,7 +208,17 @@ function AppContent() {
   });
 
   const switchTab = (newTab: Tab) => {
+    if (needsSiteLogin(newTab) && !authState.is_logged_in) {
+      pendingAccountTab.current = newTab;
+      setLoginModalOpen(true);
+      return;
+    }
+    if (!isWorkspaceTab(newTab)) {
+      const url = workspaceUrl(new URL(window.location.href), null);
+      if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url);
+    }
     setTab(newTab);
+    if (isWorkspaceTab(newTab)) setLastWorkspaceTab(newTab);
     if (newTab === "account" || newTab === "wallet" || newTab === "security")
       setLastAccountTab(newTab);
     if (isToolsTab(newTab)) setLastToolsTab(newTab);
@@ -190,10 +235,8 @@ function AppContent() {
   const navigateSection = (next: AppSection) => {
     switchTab(
       next === "workspace"
-        ? lastAgentTab
-        : next === "models"
-          ? "pricing"
-          : next === "account"
+        ? lastWorkspaceTab
+        : next === "account"
             ? lastAccountTab
             : next === "keys"
               ? "keys"
@@ -315,7 +358,20 @@ function AppContent() {
     }
   }, []);
 
-  // ── 严格按序执行启动流水线：1. 检查更新 ➔ 2. 强制登录 ➔ 3. 环境初始化 ➔ 4. 就绪 ──
+  const pendingAccountTab = useRef<Tab | null>(null);
+  const afterLoginTab = useRef<Tab | null>(null);
+  useEffect(() => {
+    if (!isAuthReady) return;
+    if (!authState.is_logged_in) {
+      if (needsSiteLogin(tab)) setTab("chatgpt");
+      setTopupOpen(false);
+      setTokenModalOpen(false);
+    } else if (afterLoginTab.current) {
+      setTab(afterLoginTab.current);
+      afterLoginTab.current = null;
+    }
+  }, [isAuthReady, authState.is_logged_in, tab, setTokenModalOpen]);
+
   useEffect(() => {
     // 阶段 1：启动检查更新尚未结束，或正处于更新流程（下载中、安装中、就绪重启），严禁进入后续阶段
     if (!isBootCheckComplete) return;
@@ -333,18 +389,7 @@ function AppContent() {
     // 阶段 1 已完成，若本地身份凭据校验尚未完成（如正在读取本地 session），等待其就绪以防界面闪烁
     if (!isAuthReady) return;
 
-    // 阶段 2：强制登录判定（必须登录才能使用客户端）
-    if (!authState.is_logged_in) {
-      setLoginModalOpen(true);
-      setInitModalOpen(false);
-      setTokenModalOpen(false);
-      return;
-    }
-
-    // 已登录：关闭强制登录弹窗
-    setLoginModalOpen(false);
-
-    // 阶段 3：环境初始化向导（仅在已成功登录后，且属于首次使用未初始化时唤起）
+    // Local environment setup does not need an account.
     if (!isInitialized) {
       setInitModalOpen(true);
       return;
@@ -371,6 +416,8 @@ function AppContent() {
   }, [isBootCheckComplete, handleUpdateClose]);
 
   const handleLoginSuccess = (user: UserInfo) => {
+    afterLoginTab.current = pendingAccountTab.current;
+    pendingAccountTab.current = null;
     onLoginSuccess(user);
   };
 
@@ -433,20 +480,11 @@ function AppContent() {
 
   return (
     <AuroraBackground
-      theme={
-        tab === "claude"
-          ? "claude"
-          : tab === "workbuddy"
-            ? "workbuddy"
-            : tab === "acciowork"
-              ? "acciowork"
-              : "chatgpt"
-      }
       className="app-frame text-slate-800 dark:text-gray-200 transition-colors duration-200 h-screen w-screen overflow-hidden flex flex-col"
     >
       {/* ── 顶部无缝桌面标题栏 (始终置顶 z-[100]，确保窗口控制随时可用) ── */}
       <div
-        className="flex items-center justify-between h-11 px-3 border-b flex-shrink-0 z-[100] backdrop-blur-xl transition-colors duration-200 bg-white/90 border-slate-200/90 dark:bg-[#0c0e18]/90 dark:border-white/10 select-none cursor-default"
+        className="flex items-center justify-between h-11 px-3 border-b flex-shrink-0 z-[100] transition-colors duration-200 bg-white border-slate-200 dark:bg-[#090a0f] dark:border-white/10 select-none cursor-default"
         data-tauri-drag-region
         onDoubleClick={(e) => {
           const target = e.target as HTMLElement;
@@ -470,7 +508,6 @@ function AppContent() {
                 <span className="text-xs font-bold tracking-wider text-slate-900 dark:text-white">
                   {BRAND.productName}
                 </span>
-
               </div>
               <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-100 text-slate-500 border border-slate-200 dark:bg-white/5 dark:text-gray-400 dark:border-white/10">
                 v{appVersion}
@@ -507,9 +544,7 @@ function AppContent() {
                 ? "/keys"
                 : tab === "usage"
                   ? "/usage-logs/common"
-                  : tab === "pricing"
-                    ? "/pricing"
-                    : tab === "security"
+                  : tab === "security"
                       ? "/profile"
                       : "/dashboard/overview"
             }
@@ -583,13 +618,7 @@ function AppContent() {
       </div>
 
       {/* ── 桌面主工作区双栏布局 (左侧边栏导航 + 右侧宽阔配置展台) ── */}
-      <div
-        className={cn(
-          "flex-1 min-h-0 flex flex-row overflow-hidden relative z-10 transition-all duration-300",
-          !authState.is_logged_in &&
-            "pointer-events-none select-none filter blur-[1.5px] opacity-40",
-        )}
-      >
+      <div className="flex-1 min-h-0 flex flex-row overflow-hidden relative z-10 transition-all duration-300">
         {/* ── 左侧边栏导航 (支持紧凑收起 rail 与完整展开双模式，以及分组手风琴折叠) ── */}
         <AppSidebar
           section={section}
@@ -601,7 +630,7 @@ function AppContent() {
           balance={wallet?.quota_usd}
           network={networkState}
           checkNetwork={() => void checkNetwork()}
-          topup={() => setTopupOpen(true)}
+          topup={() => authState.is_logged_in ? setTopupOpen(true) : setLoginModalOpen(true)}
           version={appVersion}
         />
 
@@ -623,36 +652,8 @@ function AppContent() {
                 : "pb-10",
             )}
           >
-            <ConfigChangeNotice />
-            {section === "workspace" && (
-              <WorkspaceTabs
-                label={t("ui.a0a470ec5a18")}
-                value={tab}
-                change={(id) => switchTab(id as Tab)}
-                tabs={[
-                  {
-                    id: "chatgpt",
-                    label: "Codex",
-                    icon: <OpenAIIcon size={14} />,
-                  },
-                  {
-                    id: "claude",
-                    label: "Claude Code",
-                    icon: <ClaudeIcon size={14} />,
-                  },
-                  {
-                    id: "workbuddy",
-                    label: "WorkBuddy",
-                    icon: <WorkbuddyIcon size={14} />,
-                  },
-                  {
-                    id: "acciowork",
-                    label: "Accio Work",
-                    icon: <AccioWorkIcon size={14} />,
-                  },
-                ]}
-              />
-            )}
+            <ConfigChangeNotice agent={tab === "chatgpt" ? "codex" :
+              tab === "claude" || tab === "workbuddy" || tab === "acciowork" ? tab : null} />
             {section === "account" && (
               <WorkspaceTabs
                 label={t("nav.account")}
@@ -687,11 +688,18 @@ function AppContent() {
                 ]}
               />
             )}
+            <WorkspaceToolSwitcher
+              active={section === "workspace"}
+              label={t("ui.a0a470ec5a18")}
+              value={tab}
+              change={(id) => switchTab(id as Tab)}
+              tools={workspaceTabs}
+            >
             <AnimatePresence
               mode="wait"
               onExitComplete={() => mainRef.current?.scrollTo({ top: 0 })}
             >
-              {tab === "account" ||
+              {needsSiteLogin(tab) && !authState.is_logged_in ? null : tab === "account" ||
               tab === "tools" ||
               tab === "security" ||
               tab === "wallet" ||
@@ -750,7 +758,7 @@ function AppContent() {
                     />
                   )}
                 </motion.div>
-              ) : tab === "pricing" || tab === "usage" ? (
+              ) : tab === "usage" ? (
                 <motion.div
                   key={tab}
                   initial={{ opacity: 0 }}
@@ -759,14 +767,10 @@ function AppContent() {
                   transition={{ duration: 0.18 }}
                   className="w-full flex-1 flex flex-col"
                 >
-                  {tab === "pricing" ? (
-                    <PricingPanel />
-                  ) : (
-                    <UsageLogsPanel
-                      quotaPerUnit={wallet?.quota_per_unit}
-                      initialToken={usageToken}
-                    />
-                  )}
+                  <UsageLogsPanel
+                    quotaPerUnit={wallet?.quota_per_unit}
+                    initialToken={usageToken}
+                  />
                 </motion.div>
               ) : tab === "chatgpt" ? (
                 <motion.div
@@ -812,6 +816,17 @@ function AppContent() {
                 >
                   <AccioWorkPanel />
                 </motion.div>
+              ) : isIntegrationTab(tab) ? (
+                <motion.div
+                  key={tab}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.18, ease: "easeOut" }}
+                  className="w-full flex-1 flex flex-col"
+                >
+                  <ToolIntegrationPanel key={tab} toolId={tab} />
+                </motion.div>
               ) : (
                 <motion.div
                   key="paths"
@@ -825,6 +840,7 @@ function AppContent() {
                 </motion.div>
               )}
             </AnimatePresence>
+            </WorkspaceToolSwitcher>
           </div>
         </main>
         {isListPage && <ScrollToTop container={mainRef} />}
@@ -877,15 +893,24 @@ function AppContent() {
         onFinish={handleInitFinish}
       />
 
-      {/* ── www.uocode.com 登录弹窗 (未登录时启用强制锁定模式) ── */}
+      {authState.is_logged_in && <TokenAccessDialog key={authState.user?.id} />}
+      {isTauri && <WebsiteImportDialog onImported={(toolId, custom) => {
+        const tool = workspaceTabs.find(item => item.toolId === toolId);
+        if (!tool) return;
+        const url = workspaceUrl(new URL(window.location.href), tool);
+        if (custom) url.searchParams.set("apiSource", "custom");
+        else url.searchParams.delete("apiSource");
+        if (url.href !== window.location.href) window.history.pushState(window.history.state, "", url);
+        switchTab(tool.id as Tab);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }}/>}
       <LoginModal
         open={loginModalOpen}
-        mandatory={!authState.is_logged_in}
+        mandatory={false}
         onSuccess={handleLoginSuccess}
         onClose={() => {
-          if (authState.is_logged_in) {
-            setLoginModalOpen(false);
-          }
+          pendingAccountTab.current = null;
+          setLoginModalOpen(false);
         }}
       />
 
@@ -941,7 +966,7 @@ function AppContent() {
 
       {/* ── 阶段 1：启动检查更新阶段过渡层 (置于标题栏下方，保留窗口控制并提供引导入口) ── */}
       {!isBootCheckComplete && updatePhase === "idle" && (
-        <div className="fixed inset-0 top-11 z-50 flex flex-col items-center justify-center bg-slate-950/75 backdrop-blur-md select-none p-4">
+        <div className="fixed inset-0 top-11 z-50 flex flex-col items-center justify-center bg-slate-950/75 select-none p-4">
           <div className="max-w-sm w-full p-6 rounded-2xl bg-white dark:bg-[#121524] border border-slate-200 dark:border-white/10 shadow-2xl flex flex-col items-center text-center">
             <div className="w-12 h-12 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/20 flex items-center justify-center shadow-sm mb-3.5">
               <RefreshCw className="w-5 h-5 text-blue-600 dark:text-blue-400 animate-spin" />
@@ -978,7 +1003,7 @@ function AppContent() {
 
       {/* ── 阶段 2：启动凭据初次校验恢复微过渡 ── */}
       {isBootCheckComplete && updatePhase === "idle" && !isAuthReady && (
-        <div className="fixed inset-0 top-11 z-50 flex flex-col items-center justify-center bg-slate-950/75 backdrop-blur-md select-none">
+        <div className="fixed inset-0 top-11 z-50 flex flex-col items-center justify-center bg-slate-950/75 select-none">
           <div className="w-12 h-12 rounded-2xl bg-blue-500/10 border border-blue-500/30 flex items-center justify-center shadow-lg shadow-blue-500/10 mb-3">
             <Loader2 className="w-6 h-6 text-blue-400 animate-spin" />
           </div>
@@ -1001,18 +1026,16 @@ function AppContent() {
         toastOptions={{
           style: isDark
             ? {
-                background: "rgba(18, 21, 34, 0.95)",
+                background: "#181818",
                 border: "1px solid rgba(255, 255, 255, 0.15)",
-                backdropFilter: "blur(16px)",
                 color: "#f1f5f9",
                 fontSize: "12px",
                 borderRadius: "12px",
                 boxShadow: "0 10px 35px -5px rgba(0,0,0,0.5)",
               }
             : {
-                background: "rgba(255, 255, 255, 0.95)",
+                background: "#fff",
                 border: "1px solid rgba(226, 232, 240, 0.9)",
-                backdropFilter: "blur(16px)",
                 color: "#0f172a",
                 fontSize: "12px",
                 borderRadius: "12px",

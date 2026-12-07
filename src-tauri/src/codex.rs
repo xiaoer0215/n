@@ -14,6 +14,9 @@ pub struct CodexConfig {
 }
 
 pub fn codex_config_path() -> Result<PathBuf, AppError> {
+    if let Some(home) = std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()) {
+        return Ok(PathBuf::from(home).join("config.toml"));
+    }
     let home = dirs::home_dir()
         .ok_or_else(|| AppError::ConfigNotFound("无法获取用户主目录".to_string()))?;
     Ok(home.join(".codex").join("config.toml"))
@@ -45,7 +48,8 @@ fn parse_codex_content(
                 }
 
                 if let Some(providers) = doc.get("model_providers") {
-                    if let Some(custom) = providers.get("custom") {
+                    let route = doc.get("model_provider").and_then(|v| v.as_str()).unwrap_or("custom");
+                    if let Some(custom) = providers.get(route) {
                         if let Some(url_item) = custom.get("base_url") {
                             if let Some(url_str) = url_item.as_str() {
                                 let trimmed_url = url_str.trim_end_matches('/');
@@ -123,7 +127,14 @@ pub fn get_codex_config() -> Result<CodexConfig, AppError> {
         String::new()
     };
 
+    #[cfg(not(target_os = "macos"))]
     let api_key = read_registry_env("CUSTOM_OPENAI_API_KEY").unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    let api_key = match crate::tool_config_io::read(&path.with_file_name("auth.json")).map_err(AppError::Other)? {
+        Some(raw) => serde_json::from_str::<serde_json::Value>(&raw).ok()
+            .and_then(|value| value.get("OPENAI_API_KEY")?.as_str().map(str::to_owned)).unwrap_or_default(),
+        None => String::new(),
+    };
     Ok(parse_codex_content(
         &content,
         &config_path,
@@ -163,6 +174,19 @@ pub fn set_codex_config(
     api_key: String,
     model: Option<String>,
 ) -> Result<(), AppError> {
+    set_codex_options(url,api_key,model,Default::default())
+}
+pub fn set_codex_options(url:String,api_key:String,model:Option<String>,options:crate::codex_overrides::Overrides)->Result<(),AppError>{
+    set_codex_with_globals(url, api_key, model, options, None)
+}
+
+pub(crate) fn set_codex_with_globals(
+    url: String,
+    api_key: String,
+    model: Option<String>,
+    options: crate::codex_overrides::Overrides,
+    globals: Option<crate::tool_config_io::Change>,
+) -> Result<(), AppError> {
     let path = codex_config_path()?;
     let normalized = url.trim_end_matches('/');
     let base_url = format!("{}/v1", normalized);
@@ -171,18 +195,106 @@ pub fn set_codex_config(
         std::fs::create_dir_all(parent)?;
     }
 
-    // 写入前自动将旧配置文件归档备份至 .bak，然后彻底清除旧内容重新写入纯净配置
-    if path.exists() {
-        let bak_path = path.with_extension("toml.bak");
-        let _ = std::fs::copy(&path, &bak_path);
-        let _ = std::fs::remove_file(&path);
+    let (original, basis) = match globals {
+        Some(change) if change.path == path => (change.original, change.next),
+        Some(_) => return Err(AppError::Other("file_changed".into())),
+        None => {
+            let original = crate::tool_config_io::read(&path).map_err(AppError::Other)?;
+            let basis = original.clone().unwrap_or_default();
+            (original, basis)
+        }
+    };
+    let mut doc = merge_provider(&basis, &base_url, model.as_deref())?;
+    let previous=read_profile_overrides(original.as_deref().unwrap_or(""))?;
+    let next=crate::codex_overrides::merge(&mut doc,Some(&previous),&options).map_err(AppError::Other)?;
+    let content=write_profile_overrides(doc.to_string(),&next);
+    let change = crate::tool_config_io::Change { path, original, next: content };
+    #[cfg(target_os = "macos")]
+    {
+        let auth_path = change.path.with_file_name("auth.json");
+        let original = crate::tool_config_io::read(&auth_path).map_err(AppError::Other)?;
+        let next = api_key_auth(original.as_deref(), &api_key)?;
+        crate::tool_config_io::commit(&[change, crate::tool_config_io::Change {path:auth_path, original, next}]).map_err(AppError::Other)
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let old_key = read_registry_env("CUSTOM_OPENAI_API_KEY")?;
+        write_registry_env("CUSTOM_OPENAI_API_KEY", &api_key)?;
+        if let Err(e) = crate::tool_config_io::commit(&[change]) {
+            write_registry_env("CUSTOM_OPENAI_API_KEY", &old_key)?;
+            return Err(AppError::Other(e));
+        }
+        Ok(())
+    }
+}
 
-    let doc = prepare_codex_doc(&base_url, model.as_deref());
+#[cfg(any(test, target_os="macos"))]
+fn api_key_auth(original:Option<&str>,key:&str)->Result<String,AppError>{
+    let mut auth:serde_json::Value=serde_json::from_str(original.unwrap_or("{}")).map_err(|_|AppError::Other("auth_managed".into()))?;
+    let obj=auth.as_object_mut().ok_or_else(||AppError::Other("auth_managed".into()))?;
+    if obj.iter().any(|(k,v)|match k.as_str() {
+        "OPENAI_API_KEY" => !v.is_string() && !v.is_null(),
+        "auth_mode" => v.as_str()!=Some("apikey"),
+        _ => true,
+    }) {return Err(AppError::Other("auth_managed".into()));}
+    obj.insert("OPENAI_API_KEY".into(),serde_json::json!(key));
+    serde_json::to_string_pretty(&auth).map_err(|_|AppError::Other("save_failed".into()))
+}
 
-    std::fs::write(&path, doc.to_string())?;
-    write_registry_env("CUSTOM_OPENAI_API_KEY", &api_key)?;
-    Ok(())
+const OVERRIDES_MARKER:&str="# ai-helper-provider-options: ";
+fn read_profile_overrides(content:&str)->Result<String,AppError>{
+    if let Some(line)=content.lines().next(){
+        if let Some(value)=line.strip_prefix(OVERRIDES_MARKER){
+            serde_json::from_str::<serde_json::Value>(value).map_err(|_|AppError::Toml("Invalid AI-Helper provider options".into()))?;
+            return Ok(value.to_owned());
+        }
+    }
+    Ok("{}".into())
+}
+fn write_profile_overrides(content:String,options:&str)->String{
+    // Only our leading comment is metadata. Similar text inside a multiline TOML string is user data.
+    let body=if content.starts_with(OVERRIDES_MARKER){
+        content.split_once('\n').map_or("",|(_,rest)|rest)
+    }else{&content};
+    if options=="{}" {body.to_owned()} else {format!("{OVERRIDES_MARKER}{options}\n{body}")}
+}
+
+fn merge_provider(content: &str, base: &str, model: Option<&str>) -> Result<DocumentMut, AppError> {
+    let mut doc = content.parse::<DocumentMut>().map_err(|_| AppError::Toml("Invalid config.toml".into()))?;
+    let next = prepare_codex_doc(base, model);
+    if let Some(m) = next.get("model") { doc["model"] = m.clone(); }
+    doc["model_provider"] = next["model_provider"].clone();
+    let table = doc.as_table_mut().entry("model_providers").or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+    let providers = table.as_table_like_mut().ok_or_else(|| AppError::Toml("Invalid model_providers".into()))?;
+    let mut provider = next["model_providers"]["custom"].clone();
+    provider.as_table_mut().unwrap().remove("api");
+    provider["wire_api"] = toml_edit::value("responses");
+    #[cfg(target_os="macos")]
+    {
+        provider.as_table_mut().unwrap().remove("env_key");
+        provider["requires_openai_auth"] = toml_edit::value(true);
+    }
+    providers.insert("custom", provider);
+    Ok(doc)
+}
+
+#[test]
+fn switching_keeps_unrelated_codex_settings() {
+    let doc = merge_provider("[mcp_servers.sample]\ncommand='demo'\n[model_providers.other]\nname='other'\n", "https://example.test/v1", Some("fixture")).unwrap();
+    assert_eq!(doc["mcp_servers"]["sample"]["command"].as_str(), Some("demo"));
+    assert_eq!(doc["model_providers"]["other"]["name"].as_str(), Some("other"));
+    assert_eq!(doc["model_providers"]["custom"]["wire_api"].as_str(), Some("responses"));
+    assert!(merge_provider("model_providers=false", "", None).is_err());
+}
+
+#[test]
+fn provider_options_live_in_the_existing_codex_file(){
+    let mut content=write_profile_overrides("model = 'base'\n".into(),r#"{"model_reasoning_effort":{"applied":"high","base":"low"}}"#);
+    assert!(content.contains("model = 'base'"));
+    assert!(content.contains(OVERRIDES_MARKER));
+    assert_eq!(read_profile_overrides(&content).unwrap(),r#"{"model_reasoning_effort":{"applied":"high","base":"low"}}"#);
+    content=write_profile_overrides(content,"{}");
+    assert!(!content.contains(OVERRIDES_MARKER));
 }
 
 #[cfg(target_os = "windows")]
@@ -222,6 +334,15 @@ fn write_registry_env(name: &str, value: &str) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mac_api_key_auth_replaces_key_and_preserves_oauth() {
+        let next=api_key_auth(Some(r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture-a"}"#),"fixture-b").unwrap();
+        let saved:serde_json::Value=serde_json::from_str(&next).unwrap();
+        assert_eq!(saved["auth_mode"],"apikey");
+        assert_eq!(saved["OPENAI_API_KEY"],"fixture-b");
+        assert!(api_key_auth(Some(r#"{"tokens":{"access_token":"fixture"},"auth_mode":"chatgpt"}"#),"fixture-b").is_err());
+        assert!(api_key_auth(Some("invalid"),"fixture-b").is_err());
+    }
 
     #[test]
     fn test_parse_codex_content_empty_string() {

@@ -190,7 +190,7 @@ export function DetailDialog({
       onClick={(e) => {
         if (e.target === ref.current) close();
       }}
-      className={`fixed inset-0 m-auto w-[calc(100%_-_2rem)] ${wide ? "max-w-4xl" : "max-w-2xl"} max-h-[85vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-0 text-slate-800 shadow-2xl backdrop:bg-black/55 backdrop:backdrop-blur-sm dark:border-white/10 dark:bg-[#101421] dark:text-gray-200`}
+      className={`fixed inset-0 m-auto w-[calc(100%_-_2rem)] ${wide ? "max-w-4xl" : "max-w-2xl"} max-h-[85vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-0 text-slate-800 shadow-2xl backdrop:bg-black/55 dark:border-white/10 dark:bg-[#101421] dark:text-gray-200`}
     >
       <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-[#101421]">
         <h2 className="font-semibold break-all">{title}</h2>

@@ -159,6 +159,30 @@ fn matches_process(
                 || name_lower == "codex"
                 || (name_lower == "node.exe" && cmd_line.contains("codex"))
         }
+        "gemini_cli" => name_lower == "gemini"
+            || name_lower == "gemini.exe"
+            || (name_lower == "node.exe" && cmd_line.contains("@google/gemini-cli")),
+        "opencode" => name_lower == "opencode"
+            || name_lower == "opencode.exe"
+            || (name_lower == "node.exe" && cmd_line.contains("opencode")),
+        "openclaw" => name_lower == "openclaw"
+            || name_lower == "openclaw.exe"
+            || (name_lower == "node.exe" && cmd_line.contains("openclaw")),
+        "pi" => name_lower == "pi"
+            || name_lower == "pi.exe"
+            || (name_lower == "node.exe" && cmd_line.contains("@mariozechner/pi-coding-agent")),
+        "kimi_code" => name_lower == "kimi"
+            || name_lower == "kimi.exe"
+            || (name_lower == "python.exe" && cmd_line.contains("kimi")),
+        "codebuddy" => name_lower == "codebuddy"
+            || name_lower == "codebuddy.exe"
+            || (name_lower == "node.exe" && cmd_line.contains("codebuddy")),
+        "zcode" => name_lower == "zcode"
+            || name_lower == "zcode.exe"
+            || (name_lower == "node.exe" && cmd_line.contains("zcode")),
+        "deepseek_harness" => name_lower == "dsh"
+            || name_lower == "dsh.exe"
+            || (name_lower == "node.exe" && cmd_line.contains("deepseek-harness")),
         "workbuddy" => {
             if name_lower.contains("supervisor")
                 || name_lower.contains("sharetarget")
@@ -1323,6 +1347,23 @@ pub fn browse_path_dialog(_app_type: &str) -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_cli_process_detection_matches_known_executable_names() {
+        for (target, name, command) in [
+            ("gemini_cli", "gemini.exe", ""),
+            ("opencode", "node.exe", "node opencode"),
+            ("openclaw", "openclaw", ""),
+            ("pi", "node.exe", "node @mariozechner/pi-coding-agent"),
+            ("kimi_code", "kimi.exe", ""),
+            ("codebuddy", "node.exe", "node codebuddy"),
+            ("zcode", "zcode.exe", ""),
+            ("deepseek_harness", "dsh", ""),
+        ] {
+            assert!(matches_process(target, name, command, None), "{target}");
+            assert!(!matches_process(target, "unrelated.exe", "", None), "{target}");
+        }
+    }
 
     #[test]
     fn test_detect_claude_cli_path_does_not_panic() {

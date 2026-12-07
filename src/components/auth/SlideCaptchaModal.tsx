@@ -169,7 +169,7 @@ export function SlideCaptchaModal({
   return createPortal(
     <AnimatePresence>
       <div
-        className="fixed inset-0 top-11 z-[110] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs select-none"
+        className="fixed inset-0 top-11 z-[110] flex items-center justify-center p-4 bg-black/60 select-none"
         onClick={(e) => {
           if (!verifying && e.target === e.currentTarget) {
             onClose();
@@ -265,7 +265,7 @@ export function SlideCaptchaModal({
 
                 {/* 校验中遮罩 */}
                 {verifying && (
-                  <div className="absolute inset-0 bg-black/40 backdrop-blur-xs flex items-center justify-center gap-2 text-white text-xs font-medium">
+                  <div className="absolute inset-0 bg-black/40 flex items-center justify-center gap-2 text-white text-xs font-medium">
                     <Loader2 size={16} className="animate-spin" />
                     <span>{t("ui.5efc0bd99ef3")}</span>
                   </div>

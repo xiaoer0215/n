@@ -26,6 +26,7 @@ export function useModelFetch(
   url: string,
   apiKey: string,
   fetchModels: (url: string, apiKey: string) => Promise<FetchedModel[]>,
+  storedCredential?: { present: boolean; identity: string },
 ) {
   const [models, setModels] = useState<FetchedModel[]>([]);
   const [refreshingModels, setRefreshingModels] = useState(false);
@@ -40,16 +41,17 @@ export function useModelFetch(
       // Ignore results from a previous endpoint, credential, or unmounted panel.
       requestSequence.current += 1;
     };
-  }, [url, apiKey]);
+  }, [url, apiKey, storedCredential?.present, storedCredential?.identity]);
 
   const refreshModels = async () => {
     const baseUrl = url.trim();
     const key = apiKey.trim();
-    if (!baseUrl || !key) {
+    const hasCredential = Boolean(key || storedCredential?.present);
+    if (!baseUrl || !hasCredential) {
       toast.error(
-        !baseUrl && !key
+        !baseUrl && !hasCredential
           ? t("ui.131d43662db5")
-          : !key
+          : !hasCredential
             ? t("ui.4e05b066d017")
             : t("ui.958bf63a8015"),
       );

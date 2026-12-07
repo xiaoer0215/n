@@ -38,8 +38,9 @@ pub async fn fetch_models_for(
     base_url: &str,
     api_key: &str,
 ) -> Result<Vec<FetchedModel>, String> {
-    crate::api_endpoints::require(base_url).await?;
-    fetch_models_with_client(&Client::new(), base_url, api_key).await
+    crate::api_endpoints::require_builtin(base_url, api_key).await?;
+    let client=Client::builder().redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"client_error")?;
+    fetch_models_with_client(&client, base_url, api_key).await
 }
 
 async fn fetch_models_with_client(

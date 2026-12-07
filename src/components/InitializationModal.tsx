@@ -891,18 +891,18 @@ export function InitializationModal({
   return (
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 top-11 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-md transition-all duration-300">
+        <div className="fixed inset-0 top-11 z-50 flex items-center justify-center p-4 bg-black/65 transition-all duration-300">
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 15 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 15 }}
             transition={{ duration: 0.25, ease: "easeOut" }}
-            className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden backdrop-blur-2xl bg-white/95 border-slate-200/90 text-slate-800 dark:bg-[#0f111a]/95 dark:border-white/10 dark:text-gray-100"
+            className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden bg-white border-slate-200/90 text-slate-800 dark:bg-[#0f111a] dark:border-white/10 dark:text-gray-100"
           >
             {/* ── 弹窗顶栏 ── */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200/80 dark:border-white/10 flex-shrink-0 bg-slate-50/50 dark:bg-white/[0.02]">
               <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-cyan-500 text-white flex items-center justify-center shadow-md shadow-blue-500/20">
+                <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-md shadow-blue-500/20">
                   <ShieldCheck size={18} />
                 </div>
                 <div>
@@ -950,7 +950,7 @@ export function InitializationModal({
 
                   {/* 竖直动态进度高亮填充线 (随着环节完成向下延伸) */}
                   <div
-                    className="absolute left-[17px] top-4 w-0.5 bg-gradient-to-b from-blue-500 via-indigo-500 to-cyan-400 z-0 transition-all duration-500"
+                    className="absolute left-[17px] top-4 w-0.5 bg-blue-500 z-0 transition-all duration-500"
                     style={{
                       height:
                         step4Status === "success"
@@ -2552,7 +2552,7 @@ export function InitializationModal({
                   className={cn(
                     "flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold transition-all shadow-md",
                     step4Status === "success"
-                      ? "bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-500 hover:from-blue-700 hover:to-cyan-600 text-white shadow-blue-500/20 hover:shadow-cyan-500/20 cursor-pointer"
+                      ? "bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/20 hover:shadow-cyan-500/20 cursor-pointer"
                       : "bg-slate-200 text-slate-400 dark:bg-white/10 dark:text-gray-500 cursor-not-allowed",
                   )}
                 >
@@ -2574,7 +2574,7 @@ function ScannerLaserSweep() {
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden z-20 rounded-xl">
       <motion.div
-        className="w-full h-[2px] bg-gradient-to-r from-transparent via-cyan-400 to-transparent shadow-[0_0_14px_rgba(6,182,212,0.9)]"
+        className="w-full h-[2px] bg-transparent shadow-[0_0_14px_rgba(6,182,212,0.9)]"
         animate={{
           top: ["0%", "100%", "0%"],
         }}
@@ -2586,7 +2586,7 @@ function ScannerLaserSweep() {
         style={{ position: "absolute" }}
       />
       <motion.div
-        className="w-full h-16 bg-gradient-to-b from-cyan-500/10 via-cyan-500/5 to-transparent pointer-events-none"
+        className="w-full h-16 bg-cyan-500/10 pointer-events-none"
         animate={{
           top: ["-4rem", "calc(100% - 4rem)", "-4rem"],
         }}
@@ -2611,7 +2611,7 @@ function RadarScannerHud({
 }) {
   useLocale();
   return (
-    <div className="flex items-center gap-3.5 p-3 rounded-xl bg-blue-500/5 dark:bg-cyan-500/10 border border-blue-500/20 dark:border-cyan-500/20 backdrop-blur-xs relative overflow-hidden">
+    <div className="flex items-center gap-3.5 p-3 rounded-xl bg-blue-500/5 dark:bg-cyan-500/10 border border-blue-500/20 dark:border-cyan-500/20 relative overflow-hidden">
       <div className="relative w-11 h-11 rounded-full border border-blue-500/40 dark:border-cyan-400/40 flex items-center justify-center flex-shrink-0 bg-blue-900/10 dark:bg-cyan-950/40">
         {/* 旋转雷达波束 */}
         <motion.div
@@ -2680,7 +2680,7 @@ function ScanProgressBar({
       </div>
       <div className="h-2 w-full bg-slate-200/80 dark:bg-white/10 rounded-full overflow-hidden relative">
         <motion.div
-          className="h-full bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400 rounded-full relative"
+          className="h-full bg-blue-600 rounded-full relative"
           initial={{ width: 0 }}
           animate={{ width: `${progress}%` }}
           transition={{ duration: 0.35, ease: "easeOut" }}
@@ -2933,7 +2933,7 @@ function StepIndicatorNode({
             </span>
             <div className="w-16 h-1 bg-slate-200 dark:bg-white/10 rounded-full overflow-hidden">
               <motion.div
-                className="h-full bg-gradient-to-r from-blue-500 to-cyan-400 rounded-full"
+                className="h-full bg-blue-500 rounded-full"
                 style={{ width: `${subProgress}%` }}
               />
             </div>

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Copy,
   KeyRound,
+  Eye,
   Plus,
   Search,
   Play,
@@ -23,6 +24,7 @@ import {
   getKeyGroups,
   getPricingCatalog,
   getTokenKey,
+  getUserTokens,
   listAccountKeys,
   saveAccountKey,
   setAccountKeyStatus,
@@ -36,6 +38,7 @@ import { useAuth } from "../lib/useAuth";
 import { useGroupDisplayName } from "../lib/site-content";
 import { workspaceCredentials, type Agent } from "../lib/desktop-tools";
 import type { TokenItem } from "../types";
+import { matchMaskedToken } from "../lib/token-access";
 import { IconButton } from "./ui/IconButton";
 import ActionMenu from "./ui/ActionMenu";
 import {
@@ -127,9 +130,16 @@ export default function KeysPanel({
   selection?: KeySelection;
 }) {
   useLocale();
-  const { refreshState } = useAuth();
+  const { refreshState, authState } = useAuth();
   const [bindings, setBindings] = useState<Record<number, string[]>>({});
   const [selectedId, setSelectedId] = useState(selection?.selectedTokenId);
+  const [secretView, setSecretView] = useState<{ owner: number; value: string } | null>(null);
+  const owner = authState.is_logged_in ? authState.user?.id : undefined;
+  const revealed = secretView && secretView.owner === owner ? secretView.value : null;
+  const setRevealed = (value: string | null) => setSecretView(
+    value && owner !== undefined ? { owner, value } : null,
+  );
+  useEffect(() => { setSecretView(null); }, [owner]);
   const [details, setDetails] = useState<AccountKey | null>(null);
   useEffect(() => {
     let active = true;
@@ -137,7 +147,7 @@ export default function KeysPanel({
     const update = async () => {
       const current = ++sequence;
       const candidates = readBindings();
-      const keys = new Map<number, Promise<string>>();
+      const metadata = await getUserTokens().catch(() => []);
       const verified: Record<number, string[]> = {};
       await Promise.allSettled(
         agents.map(async (agent) => {
@@ -145,14 +155,10 @@ export default function KeysPanel({
             .map(Number)
             .find((id) => candidates[id].includes(agent.name));
           if (id === undefined) return;
-          if (!keys.has(id)) keys.set(id, getTokenKey(id));
-          const [config, key] = await Promise.all([
-            workspaceCredentials(
+          const config = await workspaceCredentials(
               (agent.id === "chatgpt" ? "codex" : agent.id) as Agent,
-            ),
-            keys.get(id)!,
-          ]);
-          if (key.trim() && key.trim() === config.key.trim())
+            );
+          if (matchMaskedToken(metadata, config.key)?.id === id)
             (verified[id] ??= []).push(agent.name);
         }),
       );
@@ -321,7 +327,7 @@ export default function KeysPanel({
         form.auto_groups.length > groups.auto.max_count
       )
         throw Error(t("ui.c37240c8668e", { v0: groups.auto.max_count }));
-      await saveAccountKey(edit.id, {
+      const created = await saveAccountKey(edit.id, {
         ...form,
         name: form.name.trim(),
         auto_groups: form.group === "auto" ? form.auto_groups : [],
@@ -330,6 +336,10 @@ export default function KeysPanel({
       setEdit(null);
       toast.success(edit.id ? t("ui.d5680cc4ee08") : t("ui.a50bc796e623"));
       await load();
+      if (created && !edit.id) {
+        try { setRevealed(await getTokenKey(created)); }
+        catch (e) { toast.error(String(e)); }
+      }
     } catch (e) {
       setActionError(String(e));
     } finally {
@@ -625,6 +635,11 @@ export default function KeysPanel({
                       disabled={busy}
                       actions={[
                         {
+                          label: t("tokenAccess.view"),
+                          icon: <Eye size={15} />,
+                          action: () => { void getTokenKey(item.id).then(setRevealed).catch(e => toast.error(String(e))); },
+                        },
+                        {
                           label: t("ui.c00294f6b721"),
                           icon: <Copy size={15} />,
                           action: () => void copy(item),
@@ -716,6 +731,11 @@ export default function KeysPanel({
           />
         </div>
       )}
+      {revealed && <DetailDialog title={t("tokenAccess.view")} close={() => setRevealed(null)}>
+        <code className="block select-all break-all">{revealed}</code>
+        <button type="button" className={buttonClass} onClick={() => void navigator.clipboard.writeText(revealed)
+          .then(() => toast.success(t("ui.1f5ce46711f5"))).catch(() => toast.error(t("ui.f2c6b5167b9a")))}>{t("ui.c00294f6b721")}</button>
+      </DetailDialog>}
       {details && (
         <DetailDialog title={t("ui.0938c3e80a24")} close={close}>
           <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-3 break-all">
@@ -761,6 +781,14 @@ export default function KeysPanel({
         >
           <form onSubmit={save} className="space-y-4">
             <fieldset disabled={busy} className="space-y-4 disabled:opacity-60">
+              {edit.id === null && <label className="block space-y-2">
+                <span>{t("tokenAccess.policy")}</span>
+                <select className={fieldClass + " w-full"} value={edit.form.key_reveal_policy ?? "once"}
+                  onChange={(e) => setForm({ key_reveal_policy: e.target.value === "password" ? "password" : "once" })}>
+                  <option value="once">{t("tokenAccess.once")}</option>
+                  <option value="password">{t("tokenAccess.protected")}</option>
+                </select>
+              </label>}
               <label className="block space-y-2">
                 <span>{t("ui.1be7ae4fc257")}</span>
                 <input

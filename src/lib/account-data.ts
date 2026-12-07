@@ -1,5 +1,4 @@
 import { t } from "./i18n";
-import { readPricingTiers } from "./dynamic-pricing";
 
 export interface PricingModel {
   icon?: string;
@@ -291,60 +290,4 @@ export function isDynamic(model: PricingModel): boolean {
         model.billing_mode !== "fixed") ||
       model.billing_plugin_variants?.length,
   );
-}
-
-export function groupRatio(
-  catalog: PricingCatalog,
-  model: PricingModel,
-  group: string,
-): number {
-  const ratios = catalog.group_ratio ?? {};
-  if (group) return ratios[group] ?? 1;
-  const values = (model.enable_groups ?? [])
-    .map((g) => ratios[g])
-    .filter((v) => Number.isFinite(v));
-  return values.length ? Math.min(...values) : 1;
-}
-
-export function modelPrices(model: PricingModel, ratio: number) {
-  if (isDynamic(model)) {
-    const tiers = readPricingTiers(model.billing_expr);
-    const range = (key: string) => {
-      if (!tiers.length || tiers.some((t) => t.fixed !== undefined))
-        return t("ui.af9df0b600c3");
-      if (key === "cr" && tiers.every((t) => t.prices.cr === undefined))
-        return "—";
-      const values = tiers.map((t) => (t.prices[key] ?? 0) * ratio);
-      const min = Math.min(...values),
-        max = Math.max(...values);
-      return min === max ? usd(min) : `${usd(min)} – ${usd(max)}`;
-    };
-    return { input: range("p"), output: range("c"), cache: range("cr") };
-  }
-  if (model.quota_type === 1)
-    return {
-      input:
-        usd(
-          model.model_price === undefined
-            ? undefined
-            : model.model_price * ratio,
-        ) + t("ui.7e4b4f47925b"),
-      output: "—",
-      cache: "—",
-    };
-  const base =
-    model.model_ratio === undefined ? undefined : model.model_ratio * 2 * ratio;
-  return {
-    input: usd(base),
-    output: usd(
-      base === undefined || model.completion_ratio === undefined
-        ? undefined
-        : base * model.completion_ratio,
-    ),
-    cache: usd(
-      base === undefined || model.cache_ratio == null
-        ? undefined
-        : base * model.cache_ratio,
-    ),
-  };
 }

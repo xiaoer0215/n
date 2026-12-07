@@ -26,6 +26,10 @@ import {
   getEncryptionKey,
   encryptPasswordWithRsa,
   loginAccount,
+  rememberedLoginAccounts,
+  rememberLoginAccount,
+  forgetLoginAccount,
+  loginRememberedAccount,
   login2fa,
   isTauri,
   oauthAuthorize,
@@ -55,6 +59,34 @@ export function LoginModal({
   useLocale();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [accounts, setAccounts] = useState<string[]>([]);
+  const [vaultReady, setVaultReady] = useState(false);
+  const [remember, setRemember] = useState(false);
+  const pendingSave = useRef<{ account: string; password: string } | null>(null);
+  const hasSaved = accounts.includes(username.trim());
+  const usingSaved = hasSaved && !password;
+  useEffect(() => {
+    let active = true;
+    if (open && isTauri) {
+      setVaultReady(false);
+      rememberedLoginAccounts().then((names) => {
+        if (!active) return;
+        setAccounts(names);
+        setVaultReady(true);
+        if (names.length) setUsername(current => current || names[0]);
+      }).catch(() => { if (active) setAccounts([]); });
+    } else if (!open) {
+      pendingSave.current = null;
+      setPassword("");
+      setRemember(false);
+      setTwoFaFlowToken(null);
+      setTwoFaCode("");
+      setCaptchaOpen(false);
+      setPreparedLoginPayload(null);
+      preparedLoginPayloadRef.current = null;
+    }
+    return () => { active = false; };
+  }, [open]);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [site, setSite] = useState<SiteStatus | null>(null);
@@ -89,11 +121,23 @@ export function LoginModal({
   const [twoFaCode, setTwoFaCode] = useState("");
   const [twoFaSubmitting, setTwoFaSubmitting] = useState(false);
 
-  const acceptLogin = (result: LoginResult) => {
+  const persistAcceptedPassword = async (user: UserInfo) => {
+    const entry = pendingSave.current;
+    pendingSave.current = null;
+    if (!entry) return;
+    try {
+      await rememberLoginAccount(entry.account, entry.password, user.id);
+      setAccounts(previous => [entry.account, ...previous.filter(name => name !== entry.account)]);
+    } catch {
+      toast.error(t("loginVault.saveFailed"));
+    }
+  };
+  const acceptLogin = async (result: LoginResult) => {
     if (result.type === "require_2fa") {
       setTwoFaFlowToken(result.flow_token);
       setMode("login");
     } else {
+      await persistAcceptedPassword(result.user);
       setPassword("");
       setTwoFaFlowToken(null);
       setTwoFaCode("");
@@ -110,11 +154,12 @@ export function LoginModal({
   };
   const quickLogin = async (provider: string) => {
     if (oauthBusy) return;
+    pendingSave.current = null;
     setOauthBusy(provider);
     setErrorMsg(null);
     try {
       const result = await oauthAuthorize(provider, undefined, compatibility);
-      if ("type" in result) acceptLogin(result);
+      if ("type" in result) await acceptLogin(result);
       else throw new Error(t("ui.26c61581fb44"));
     } catch (e) {
       setErrorMsg(String(e));
@@ -128,7 +173,7 @@ export function LoginModal({
   // 提交第一阶段登录预备（检查密码加密并唤起滑块）
   const handleStartLogin = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!username.trim() || !password) {
+    if (!username.trim() || (!password && !usingSaved)) {
       setErrorMsg(t("ui.4e74bc10a1fb"));
       return;
     }
@@ -147,7 +192,7 @@ export function LoginModal({
       let encryptedPwd: string | undefined;
       let kid: string | undefined;
 
-      if (status.password_login_encryption_enabled) {
+      if (status.password_login_encryption_enabled && !usingSaved) {
         const encData = await getEncryptionKey();
         if (encData.enabled && encData.public_key) {
           encryptedPwd = await encryptPasswordWithRsa(
@@ -155,18 +200,20 @@ export function LoginModal({
             encData.public_key,
           );
           kid = encData.kid;
-        }
+        } else throw new Error(t("loginVault.encryptionFailed"));
       }
 
       const payload: LoginPayload = {
         username: username.trim(),
-        password: encryptedPwd ? undefined : password,
+        password: encryptedPwd || usingSaved ? undefined : password,
         password_encrypted: encryptedPwd,
         encryption_key_id: kid,
       };
 
       preparedLoginPayloadRef.current = payload;
       setPreparedLoginPayload(payload);
+      pendingSave.current = vaultReady && (remember || hasSaved) && password
+        ? { account: payload.username, password } : null;
 
       // 3. 判断是否需要完成 GO 滑块
       if (status.slide_captcha_check) {
@@ -192,10 +239,12 @@ export function LoginModal({
     setErrorMsg(null);
 
     try {
-      const result = await loginAccount(payload);
-
-      acceptLogin(result);
+      const result = payload.password === undefined && !payload.password_encrypted
+        ? await loginRememberedAccount(payload.username)
+        : await loginAccount(payload);
+      await acceptLogin(result);
     } catch (err: unknown) {
+      pendingSave.current = null;
       const msg = typeof err === "string" ? err : t("ui.de23405b50c3");
       setErrorMsg(msg);
     } finally {
@@ -225,6 +274,7 @@ export function LoginModal({
 
     try {
       const successData = await login2fa(twoFaFlowToken, twoFaCode.trim());
+      await persistAcceptedPassword(successData.user);
       setPassword("");
       setTwoFaFlowToken(null);
       setTwoFaCode("");
@@ -264,8 +314,8 @@ export function LoginModal({
           data-modal-blocking="true"
           className={`fixed inset-0 top-11 flex items-center justify-center p-4 select-none ${
             mandatory
-              ? "z-[95] bg-slate-950/85 backdrop-blur-md"
-              : "z-[90] bg-black/60 backdrop-blur-xs"
+              ? "z-[95] bg-slate-950/85"
+              : "z-[90] bg-black/60"
           }`}
           onClick={(e) => {
             // 强制模式下点击遮罩不关闭
@@ -404,7 +454,11 @@ export function LoginModal({
                       onClick={() => {
                         setTwoFaFlowToken(null);
                         setTwoFaCode("");
+                        pendingSave.current = null;
+                        preparedLoginPayloadRef.current = null;
+                        setPreparedLoginPayload(null);
                       }}
+                      disabled={twoFaSubmitting}
                       className="flex-1 py-2 px-3 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-600 dark:text-gray-400 hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer"
                     >
                       {t("ui.f2fe4ecc0f4b")}
@@ -463,12 +517,17 @@ export function LoginModal({
                           <Input
                             type="text"
                             value={username}
-                            onChange={(e) => setUsername(e.target.value)}
+                            onChange={(e) => { setUsername(e.target.value); setPassword(""); setRemember(false); }}
+                            list="login-saved-accounts"
+                            autoComplete="username"
                             placeholder={t("ui.27efbd024d31")}
                             autoFocus
                             disabled={loading}
                             className="pl-10 text-xs rounded-xl h-10 bg-slate-50 dark:bg-black/30 border-slate-200 dark:border-white/10"
                           />
+                          <datalist id="login-saved-accounts">
+                            {accounts.map(name => <option key={name} value={name} />)}
+                          </datalist>
                         </div>
                       </div>
 
@@ -500,7 +559,8 @@ export function LoginModal({
                             type="password"
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
-                            placeholder={t("ui.1969133807c9")}
+                            placeholder={usingSaved ? t("loginVault.stored") : t("ui.1969133807c9")}
+                            autoComplete="off"
                             disabled={loading}
                             className="pl-10 text-xs rounded-xl h-10 bg-slate-50 dark:bg-black/30 border-slate-200 dark:border-white/10"
                           />
@@ -508,6 +568,24 @@ export function LoginModal({
                       </div>
 
                       {/* 登录提交按钮 */}
+                      {vaultReady && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-gray-300">
+                        <label className="inline-flex items-center gap-2">
+                          <input type="checkbox" checked={remember || hasSaved} disabled={loading || hasSaved || !!oauthBusy}
+                            onChange={event => setRemember(event.target.checked)} />
+                          {t("loginVault.remember")}
+                        </label>
+                        {hasSaved && <button type="button" disabled={loading || !!oauthBusy}
+                          className="text-blue-600 hover:underline dark:text-blue-400"
+                          onClick={async () => {
+                            const account = username.trim();
+                            try {
+                              await forgetLoginAccount(account);
+                              setAccounts(previous => previous.filter(name => name !== account));
+                              setRemember(false);
+                              setPassword("");
+                            } catch { toast.error(t("loginVault.forgetFailed")); }
+                          }}>{t("loginVault.forget")}</button>}
+                      </div>}
                       <div className="pt-2">
                         <button
                           type="submit"
@@ -517,7 +595,7 @@ export function LoginModal({
                             !site ||
                             captchaOpen ||
                             !username.trim() ||
-                            !password
+                            (!password && !usingSaved)
                           }
                           className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white text-xs font-semibold flex items-center justify-center gap-2 shadow-md shadow-blue-500/20 disabled:opacity-50 transition-all cursor-pointer"
                         >
@@ -686,7 +764,7 @@ export function LoginModal({
       <SlideCaptchaModal
         open={captchaOpen}
         onSuccess={handleCaptchaSuccess}
-        onClose={() => setCaptchaOpen(false)}
+        onClose={() => { setCaptchaOpen(false); setPreparedLoginPayload(null); preparedLoginPayloadRef.current = null; pendingSave.current = null; }}
       />
     </>,
     document.body,

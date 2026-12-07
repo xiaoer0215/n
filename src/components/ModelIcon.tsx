@@ -17,12 +17,14 @@ export default function ModelIcon({
   vendor,
   size = 20,
   compact = false,
+  frameSize,
 }: {
   name: string;
   icon?: string;
   vendor?: string;
   size?: number;
   compact?: boolean;
+  frameSize?: number;
 }) {
   useLocale();
   const [failedUrl, setFailedUrl] = useState("");
@@ -86,8 +88,9 @@ export default function ModelIcon({
       aria-label={t("ui.9dc5149fc73b", { v0: name })}
       className={
         "inline-flex shrink-0 items-center justify-center rounded-xl border border-slate-200/70 bg-white text-slate-800 shadow-sm dark:border-white/10 dark:bg-white/5 dark:text-gray-100 " +
-        (compact ? "h-8 w-8" : "h-10 w-10")
+        (frameSize ? "" : compact ? "h-8 w-8" : "h-10 w-10")
       }
+      style={frameSize ? { width: frameSize, height: frameSize } : undefined}
     >
       <span aria-hidden="true" className="inline-flex">
         {mark}

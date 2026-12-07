@@ -24,6 +24,9 @@ interface ConfigConfirmStepProps {
   accentColor: ConfirmAccent;
   spotlightColor: string;
   totalSteps: number;
+  description?: string;
+  confirmationLabel?: string;
+  pendingHint?: string;
 }
 
 const ACCENT: Record<
@@ -87,6 +90,9 @@ export function ConfigConfirmStep({
   accentColor,
   spotlightColor,
   totalSteps,
+  description,
+  confirmationLabel,
+  pendingHint,
 }: ConfigConfirmStepProps) {
   useLocale();
   const c = ACCENT[accentColor];
@@ -109,7 +115,7 @@ export function ConfigConfirmStep({
       </div>
 
       <p className="text-xs text-slate-500 dark:text-gray-400 mb-3 leading-relaxed">
-        {t("ui.34358b74aa7d")}
+        {description ?? t("ui.34358b74aa7d")}
       </p>
 
       <div className="flex flex-col gap-2">
@@ -188,7 +194,7 @@ export function ConfigConfirmStep({
           className={cn("mt-0.5 w-3.5 h-3.5 rounded shrink-0", c.checkbox)}
         />
         <span className="text-xs text-slate-700 dark:text-gray-200 leading-relaxed">
-          {t("ui.1e80e47a6d1b")}
+          {confirmationLabel ?? t("ui.1e80e47a6d1b")}
         </span>
       </label>
 
@@ -199,7 +205,7 @@ export function ConfigConfirmStep({
         </div>
       ) : (
         <p className="mt-3 text-[11px] text-slate-400 dark:text-gray-500">
-          {t("ui.0fd7bd2cdc1f")}
+          {pendingHint ?? t("ui.0fd7bd2cdc1f")}
         </p>
       )}
     </SpotlightCard>

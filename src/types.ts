@@ -72,6 +72,39 @@ export interface AppPathsConfig {
   accio_client_path?: string | null;
 }
 
+export type ToolCapability = "custom_api" | "api_profile";
+
+export interface ToolMetadata {
+  id: string;
+  name: string;
+  capability: ToolCapability;
+  configPathHint: string;
+  docsUrl: string;
+  verified: boolean;
+}
+
+export interface ToolConfigState {
+  configPaths: string[];
+  contextWindow: number | null;
+  revision: string;
+  toolId: string;
+  configPath: string;
+  configExists: boolean;
+  apiKeyPresent: boolean;
+  model: string;
+  baseUrl: string;
+  writable: boolean;
+}
+
+export interface ToolConfigPayload {
+  contextWindow?: number;
+  revision?: string;
+  toolId: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
 export interface DetectedPathInfo {
   app_type: "claude" | "codex" | "chatgpt" | "workbuddy" | "acciowork";
   path: string;

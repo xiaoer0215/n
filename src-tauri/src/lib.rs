@@ -3,12 +3,19 @@ use tauri::Manager;
 mod accio;
 mod account_keys;
 mod api_endpoints;
+mod external_api;
+mod provider_native_draft;
+mod provider_claude_editor;
+mod api_address_probe;
 mod api_test;
 mod app_paths;
 mod auth;
 mod auth_browser;
 mod claude;
 mod codex;
+mod codex_editor;
+mod codex_overrides;
+mod remembered_login;
 mod desktop_settings;
 mod environments;
 mod error;
@@ -18,13 +25,70 @@ mod model_fetch;
 mod native_locale;
 mod network;
 mod process_manager;
+mod tool_registry;
+mod tool_terminal;
+mod tools;
+mod tool_minimax;
+mod tool_grok;
+mod tool_copilot;
+mod tool_desktop_gateway;
+mod tool_config_io;
+mod website_import;
+mod tool_env;
+mod tool_zcode;
+mod tool_deepseek;
+mod tool_probe;
 mod updater;
 mod workbuddy;
 mod workbuddy_probe;
 
 #[tauri::command]
+async fn tool_cli_available(tool_id: String) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || tool_terminal::available(&tool_id)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn launch_tool_cli(tool_id: String) -> Result<(), String> {
+    api_endpoints::validate_workspace(if tool_id == "claude_code" { "claude" } else { &tool_id }).await?;
+    tokio::task::spawn_blocking(move || tool_terminal::launch(&tool_id)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn get_app_paths() -> app_paths::AppPathsConfig {
     app_paths::load_app_paths()
+}
+
+#[tauri::command]
+fn get_tool_catalog() -> Vec<tool_registry::ToolMetadata> {
+    tool_registry::catalog().to_vec()
+}
+
+#[tauri::command]
+fn get_tool_config(tool_id: String) -> Result<tools::ToolConfigState, String> {
+    tools::get_config(&tool_id)
+}
+
+#[tauri::command]
+async fn test_tool_config(payload: tools::ToolConfigPayload) -> Result<tool_probe::ProbeResult, String> {
+    tool_probe::test(payload).await
+}
+
+#[tauri::command]
+async fn fetch_tool_models(payload: tools::ToolConfigPayload) -> Result<Vec<model_fetch::FetchedModel>, String> {
+    let (payload, key) = tokio::task::spawn_blocking(move || {
+        let key = tools::model_list_key(&payload)?;
+        Ok::<_, String>((payload, key))
+    }).await.map_err(|_| "读取模型凭据任务失败")??;
+    external_api::require_saved(&payload.base_url,&key).await?;
+    model_fetch::fetch_models_for(&payload.tool_id, &payload.base_url, &key).await
+}
+
+#[tauri::command]
+async fn save_tool_config(payload: tools::ToolConfigPayload) -> Result<(), String> {
+    external_api::require_saved(&payload.base_url,&tools::probe_key(&payload)?).await?;
+    tokio::task::spawn_blocking(move || tools::save_config(payload))
+        .await
+        .map_err(|e| format!("配置任务执行异常: {e}"))?
 }
 
 #[tauri::command]
@@ -130,8 +194,10 @@ async fn open_system_uri(uri: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_codex_config() -> Result<codex::CodexConfig, error::AppError> {
-    codex::get_codex_config()
+async fn get_codex_config() -> Result<codex::CodexConfig, error::AppError> {
+    let mut c=codex::get_codex_config()?;
+    if !c.api_key.is_empty() && api_endpoints::require_builtin(&c.base_url,&c.api_key).await.is_err(){c.api_key.clear();}
+    Ok(c)
 }
 
 #[tauri::command]
@@ -140,15 +206,17 @@ async fn set_codex_config(
     api_key: String,
     model: Option<String>,
 ) -> Result<(), error::AppError> {
-    api_endpoints::require(&url)
+    api_endpoints::require_builtin(&url, &api_key)
         .await
         .map_err(error::AppError::Other)?;
     codex::set_codex_config(url, api_key, model)
 }
 
 #[tauri::command]
-fn get_claude_config() -> Result<claude::ClaudeConfig, error::AppError> {
-    claude::get_claude_config()
+async fn get_claude_config() -> Result<claude::ClaudeConfig, error::AppError> {
+    let mut c=claude::get_claude_config()?;
+    if !c.api_key.is_empty() && api_endpoints::require_builtin(&c.base_url,&c.api_key).await.is_err(){c.api_key.clear();}
+    Ok(c)
 }
 
 #[tauri::command]
@@ -157,22 +225,30 @@ async fn set_claude_config(
     api_key: String,
     model: Option<String>,
 ) -> Result<(), error::AppError> {
-    api_endpoints::require(&url)
+    api_endpoints::require_builtin(&url, &api_key)
         .await
         .map_err(error::AppError::Other)?;
     claude::set_claude_config(url, api_key, model)
 }
 
 #[tauri::command]
-fn get_workbuddy_config() -> Result<workbuddy::WorkbuddyUIConfig, error::AppError> {
-    workbuddy::get_workbuddy_config()
+async fn get_workbuddy_config() -> Result<workbuddy::WorkbuddyUIConfig, error::AppError> {
+    let mut c=workbuddy::get_workbuddy_config()?;
+    if !c.api_key.is_empty() && api_endpoints::require_builtin(&c.base_url,&c.api_key).await.is_err(){c.api_key.clear();}
+    for entry in &mut c.configured_models {
+        if let Some(key)=&entry.api_key {
+            let url=entry.url.trim_end_matches('/').strip_suffix("/chat/completions").unwrap_or(&entry.url);
+            if api_endpoints::require_builtin(url,key).await.is_err(){entry.api_key=None;}
+        }
+    }
+    Ok(c)
 }
 
 #[tauri::command]
 async fn set_workbuddy_config(
     payload: workbuddy::WorkbuddySavePayload,
 ) -> Result<(), error::AppError> {
-    api_endpoints::require(&payload.url)
+    api_endpoints::require_builtin(&payload.url, &payload.api_key)
         .await
         .map_err(error::AppError::Other)?;
     workbuddy::set_workbuddy_config(payload)
@@ -254,15 +330,17 @@ pub struct AccioBridgeStatus {
 }
 
 #[tauri::command]
-fn get_accio_config() -> accio::AccioUIConfig {
+async fn get_accio_config() -> accio::AccioUIConfig {
     let running = accio::is_bridge_running();
     let port = accio::get_bridge_port();
-    accio::get_accio_ui_config(running, port)
+    let mut c=accio::get_accio_ui_config(running,port);
+    if !c.api_key.is_empty() && api_endpoints::require_builtin(&c.base_url,&c.api_key).await.is_err(){c.api_key.clear();}
+    c
 }
 
 #[tauri::command]
 async fn set_accio_config(config: accio::AccioConfig) -> Result<(), error::AppError> {
-    api_endpoints::require(&config.base_url)
+    api_endpoints::require_builtin(&config.base_url, &config.api_key)
         .await
         .map_err(error::AppError::Other)?;
     accio::save_accio_config(&config)
@@ -466,13 +544,19 @@ async fn get_user_tokens() -> Result<Vec<auth::TokenItem>, String> {
 }
 
 #[tauri::command]
-async fn get_token_key(token_id: i64) -> Result<String, String> {
-    auth::get_token_key(token_id).await
+async fn get_token_key(token_id: i64, password: Option<String>) -> Result<String, String> {
+    auth::get_token_key(token_id, password, false).await
 }
 
 #[tauri::command]
-async fn create_user_token(name: String, group: Option<String>) -> Result<auth::TokenItem, String> {
-    auth::create_user_token(name, group).await
+async fn rotate_user_token_key(token_id: i64, confirmed: bool) -> Result<String, String> {
+    if !confirmed { return Err("TOKEN_KEY_FAILED".into()); }
+    auth::get_token_key(token_id, None, true).await
+}
+
+#[tauri::command]
+async fn create_user_token(name: String, group: Option<String>, policy: Option<String>) -> Result<auth::TokenItem, String> {
+    auth::create_user_token(name, group, policy).await
 }
 
 #[tauri::command]
@@ -582,11 +666,44 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_log::Builder::default().build())
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin({
+            let logger = tauri_plugin_log::Builder::default();
+            match option_env!("AI_HELPER_LOCAL_LOG_DIR") {
+                Some(path) => logger.targets([tauri_plugin_log::Target::new(
+                    tauri_plugin_log::TargetKind::Folder { path: path.into(), file_name: None },
+                )]).build(),
+                None => logger.build(),
+            }
+        })
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::default().build())
         .plugin(tauri_plugin_store::Builder::default().build())
+        .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
+            use tauri_plugin_deep_link::DeepLinkExt;
+            let handle = app.handle().clone();
+            app.manage(website_import::PendingState::default());
+            app.deep_link().on_open_url(move |event| {
+                for url in event.urls() {
+                    if url.scheme() == "ai-helper" {
+                        let _ = website_import::receive(&handle, url.as_str());
+                    }
+                }
+            });
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                for url in urls {
+                    if url.scheme() == "ai-helper" {
+                        let _ = website_import::receive(app.handle(), url.as_str());
+                    }
+                }
+            }
             app.manage(desktop_settings::SettingsState(std::sync::Mutex::new(
                 desktop_settings::load(app.handle()),
             )));
@@ -601,7 +718,7 @@ pub fn run() {
                     let _ = window.set_shadow(true);
                 }
                 let _ = window.show();
-                #[cfg(debug_assertions)]
+                #[cfg(all(debug_assertions, dev))]
                 window.open_devtools();
             }
 
@@ -643,7 +760,23 @@ pub fn run() {
             desktop_settings::save_desktop_settings,
             native_locale::set_native_locale,
             feedback::send_feishu_feedback,
+            website_import::get_pending_website_import,
+            website_import::complete_pending_website_import,
+            website_import::confirm_website_import,
             get_codex_config,
+            get_tool_catalog,
+            external_api::external_api_action,
+            external_api::external_api_selection,
+            provider_native_draft::codex_provider_draft,
+            provider_native_draft::codex_provider_unpack,
+            provider_claude_editor::claude_provider_snapshot,
+            api_address_probe::measure_api_address,
+            codex_editor::codex_native_editor,
+            codex_editor::codex_edit_fields,
+            get_tool_config,
+            save_tool_config,
+            test_tool_config,
+            fetch_tool_models,
             set_codex_config,
             get_claude_config,
             set_claude_config,
@@ -676,6 +809,8 @@ pub fn run() {
             detect_all_app_paths,
             browse_app_path,
             check_app_process_status,
+            tool_cli_available,
+            launch_tool_cli,
             restart_target_app,
             execute_in_terminal,
             fetch_latest_installer_info,
@@ -689,11 +824,16 @@ pub fn run() {
             verify_captcha,
             login_account,
             login_2fa,
+            remembered_login::remembered_login_accounts,
+            remembered_login::remember_login_account,
+            remembered_login::forget_login_account,
+            remembered_login::login_remembered_account,
             get_auth_state,
             refresh_auth_session,
             logout_account,
             get_user_tokens,
             get_token_key,
+            rotate_user_token_key,
             create_user_token,
             update_user_token_group,
             set_selected_token,

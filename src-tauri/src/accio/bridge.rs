@@ -153,6 +153,7 @@ pub async fn start_bridge(preferred_port: Option<u16>) -> Result<u16, String> {
     }
 
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(180))
         .build()
         .map_err(|e| format!("构建 HTTP 客户端失败: {}", e))?;
@@ -449,7 +450,7 @@ async fn handle_embedding(State(client): State<Client>, request: Request) -> Res
         )
             .into_response();
     }
-    if let Err(error) = crate::api_endpoints::require(&config.base_url).await {
+    if let Err(error) = crate::external_api::require_saved(&config.base_url, &config.api_key).await {
         return (StatusCode::BAD_REQUEST, error).into_response();
     }
     let root = clean_base_url(&config.base_url);
@@ -1588,7 +1589,7 @@ async fn call_upstream_llm(
     config: &AccioConfig,
     input: Value,
 ) -> Result<Value, (Option<u16>, String)> {
-    crate::api_endpoints::require(&config.base_url)
+    crate::external_api::require_saved(&config.base_url, &config.api_key)
         .await
         .map_err(|error| (None, error))?;
     if config.api_key.trim().is_empty() {
@@ -1759,7 +1760,7 @@ async fn call_custom_image(
     config: &AccioConfig,
     input: Value,
 ) -> Result<Value, String> {
-    crate::api_endpoints::require(&config.base_url).await?;
+    crate::external_api::require_saved(&config.base_url, &config.api_key).await?;
     if config.api_key.trim().is_empty() {
         return Err("API 密钥未配置，请先在 AI-Helper 中填写 API Key".to_string());
     }
@@ -1977,6 +1978,11 @@ fn is_end_to_end_response_header(name: &str) -> bool {
         .any(|&h| name.eq_ignore_ascii_case(h))
 }
 
+fn official_url(path:&str)->Result<String,String>{
+    if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') {return Err("invalid_official_path".into());}
+    Ok(format!("https://phoenix-gw.alibaba.com{path}"))
+}
+
 async fn forward_to_official_result(
     client: &Client,
     method: axum::http::Method,
@@ -1984,8 +1990,7 @@ async fn forward_to_official_result(
     path: &str,
     body: Bytes,
 ) -> Result<Response, (StatusCode, String)> {
-    let config = load_accio_config();
-    let url = format!("{}{}", config.official_gateway.trim_end_matches('/'), path);
+    let url=official_url(path).map_err(|e|(StatusCode::BAD_REQUEST,e))?;
 
     let mut req = client.request(method, &url).body(body);
     for (name, val) in &headers {
@@ -2015,7 +2020,7 @@ async fn forward_to_official_result(
 
 async fn proxy_official_stream(
     client: &Client,
-    config: &AccioConfig,
+    _config: &AccioConfig,
     method: axum::http::Method,
     headers: HeaderMap,
     path: &str,
@@ -2023,7 +2028,7 @@ async fn proxy_official_stream(
     tx: tokio::sync::mpsc::Sender<Result<Bytes, std::convert::Infallible>>,
 ) -> Result<(), String> {
     use futures_util::StreamExt;
-    let url = format!("{}{}", config.official_gateway.trim_end_matches('/'), path);
+    let url=official_url(path)?;
 
     let mut req = client.request(method, &url).body(body);
     for (name, val) in &headers {
@@ -2179,6 +2184,14 @@ mod tests {
             clean_base_url("https://api.example.com"),
             "https://api.example.com"
         );
+    }
+
+    #[test]
+    fn official_requests_cannot_retarget_cookies() {
+        assert_eq!(official_url("/api/health?x=1").unwrap(),"https://phoenix-gw.alibaba.com/api/health?x=1");
+        for input in ["//other.example.test/path","https://other.example.test","@other.example.test","/\\other.example.test"]{
+            assert!(official_url(input).is_err());
+        }
     }
 
     #[test]

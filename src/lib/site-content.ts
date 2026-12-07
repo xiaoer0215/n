@@ -2,7 +2,9 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { getSiteStatus } from "./api";
 import { t, getLocale, useLocale } from "./i18n";
 import type { SiteStatus } from "../types";
-import { isSiteHost } from "./brand";
+import { BRAND } from "./brand";
+import { parsePublishedApiEndpoints } from "./api-endpoints";
+import type { ApiEndpoint } from "./api-endpoints";
 
 export interface GroupDisplayName {
   en?: string;
@@ -46,41 +48,8 @@ export function groupDescription(
   );
 }
 
-export interface ApiEndpoint {
-  url: string;
-  isDefault: boolean;
-}
 export function parseApiEndpoints(value: unknown): ApiEndpoint[] {
-  try {
-    const items = typeof value === "string" ? JSON.parse(value) : value;
-    if (!Array.isArray(items)) return [];
-    const urls: string[] = [];
-    for (const item of items) {
-      const raw = typeof item === "string" ? item : item?.url;
-      if (typeof raw !== "string") continue;
-      let url: URL;
-      try {
-        url = new URL(raw.trim());
-      } catch {
-        continue;
-      }
-      if (
-        !["http:", "https:"].includes(url.protocol) ||
-        url.username ||
-        url.password ||
-        url.search ||
-        url.hash ||
-        isSiteHost(url.hostname)
-      )
-        continue;
-      const normalized = url.href.replace(/\/+$/, "");
-      if (!urls.includes(normalized)) urls.push(normalized);
-      if (urls.length === 2) break;
-    }
-    return urls.map((url, index) => ({ url, isDefault: index === 0 }));
-  } catch {
-    return [];
-  }
+  return parsePublishedApiEndpoints(value, BRAND.siteUrl, BRAND.apiUrl);
 }
 export function sameEndpoint(a: string, b: string): boolean {
   return a.replace(/\/+$/, "") === b.replace(/\/+$/, "");

@@ -75,6 +75,7 @@ pub async fn get_key_groups() -> Result<Value, String> {
 
 #[derive(Deserialize)]
 pub struct KeyForm {
+    key_reveal_policy: Option<String>,
     name: String,
     remain_quota: i64,
     unlimited_quota: bool,
@@ -88,7 +89,7 @@ pub struct KeyForm {
 }
 
 #[tauri::command]
-pub async fn save_account_key(id: Option<i64>, form: KeyForm) -> Result<(), String> {
+pub async fn save_account_key(id: Option<i64>, form: KeyForm) -> Result<Option<i64>, String> {
     if form.name.trim().is_empty()
         || form.name.trim().len() > 50
         || form.remain_quota < 0
@@ -105,8 +106,12 @@ pub async fn save_account_key(id: Option<i64>, form: KeyForm) -> Result<(), Stri
     if let Some(id) = id {
         valid_id(id)?;
         body["id"] = json!(id);
+    } else {
+        let policy = form.key_reveal_policy.as_deref().unwrap_or("once");
+        if !matches!(policy, "once" | "password") { return Err("Invalid key reveal policy".into()); }
+        body["key_reveal_policy"] = json!(policy);
     }
-    account_request(
+    let result = account_request(
         if id.is_some() {
             reqwest::Method::PUT
         } else {
@@ -118,7 +123,7 @@ pub async fn save_account_key(id: Option<i64>, form: KeyForm) -> Result<(), Stri
         true,
     )
     .await?;
-    Ok(())
+    Ok(if id.is_none() { result["id"].as_i64().filter(|n| *n > 0) } else { None })
 }
 
 #[tauri::command]

@@ -49,3 +49,8 @@ export function configSaved(agent: Agent) {
     new CustomEvent("local-config-saved", { detail: agent }),
   );
 }
+
+export function toolConfigSaved(tool: string) {
+  const agent = tool === "claude_code" ? "claude" : tool;
+  if (Object.prototype.hasOwnProperty.call(agentNames, agent)) configSaved(agent as Agent);
+}

@@ -7,6 +7,12 @@ use tauri::ipc::Channel;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
+fn isolated_client() -> Result<reqwest::Client, ApiTestResult> {
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().map_err(|_| ApiTestResult {
+        success:false, message:"client_error".into(), status_code:None, latency_ms:None, response_preview:None
+    })
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ApiTestResult {
     pub success: bool,
@@ -36,7 +42,7 @@ pub enum TestStreamEvent {
 }
 
 pub async fn test_codex_config(url: String, api_key: String, model: String) -> ApiTestResult {
-    if let Err(message) = crate::api_endpoints::require(&url).await {
+    if let Err(message) = crate::api_endpoints::require_builtin(&url, &api_key).await {
         return ApiTestResult {
             success: false,
             message,
@@ -46,7 +52,7 @@ pub async fn test_codex_config(url: String, api_key: String, model: String) -> A
         };
     }
     let endpoint = format!("{}/v1/responses", api_root(&url));
-    let client = reqwest::Client::new();
+    let client = match isolated_client() { Ok(c)=>c, Err(e)=>return e };
     let request = client.post(&endpoint).bearer_auth(&api_key).json(&json!({
         "model": model,
         "input": "Hi",
@@ -56,7 +62,7 @@ pub async fn test_codex_config(url: String, api_key: String, model: String) -> A
 }
 
 pub async fn test_claude_config(url: String, api_key: String, model: String) -> ApiTestResult {
-    if let Err(message) = crate::api_endpoints::require(&url).await {
+    if let Err(message) = crate::api_endpoints::require_builtin(&url, &api_key).await {
         return ApiTestResult {
             success: false,
             message,
@@ -66,7 +72,7 @@ pub async fn test_claude_config(url: String, api_key: String, model: String) -> 
         };
     }
     let endpoint = format!("{}/v1/messages", api_root(&url));
-    let client = reqwest::Client::new();
+    let client = match isolated_client() { Ok(c)=>c, Err(e)=>return e };
     let request = client
         .post(&endpoint)
         .header("x-api-key", &api_key)
@@ -87,7 +93,7 @@ pub async fn test_codex_stream(
     model: String,
     on_event: Channel<TestStreamEvent>,
 ) -> ApiTestResult {
-    if let Err(message) = crate::api_endpoints::require(&url).await {
+    if let Err(message) = crate::api_endpoints::require_builtin(&url, &api_key).await {
         return ApiTestResult {
             success: false,
             message,
@@ -117,7 +123,7 @@ pub async fn test_codex_stream(
         level: "info".to_string(),
     });
 
-    let client = reqwest::Client::new();
+    let client = match isolated_client() { Ok(c)=>c, Err(e)=>return e };
     let request = client.post(&endpoint).bearer_auth(&api_key).json(&json!({
         "model": model,
         "input": "Hi",
@@ -260,7 +266,7 @@ pub async fn test_claude_stream(
     model: String,
     on_event: Channel<TestStreamEvent>,
 ) -> ApiTestResult {
-    if let Err(message) = crate::api_endpoints::require(&url).await {
+    if let Err(message) = crate::api_endpoints::require_builtin(&url, &api_key).await {
         return ApiTestResult {
             success: false,
             message,
@@ -290,7 +296,7 @@ pub async fn test_claude_stream(
         level: "info".to_string(),
     });
 
-    let client = reqwest::Client::new();
+    let client = match isolated_client() { Ok(c)=>c, Err(e)=>return e };
     let request = client
         .post(&endpoint)
         .header("x-api-key", &api_key)
@@ -443,7 +449,7 @@ pub async fn test_workbuddy_stream(
     model: String,
     on_event: Channel<TestStreamEvent>,
 ) -> ApiTestResult {
-    if let Err(message) = crate::api_endpoints::require(&url).await {
+    if let Err(message) = crate::api_endpoints::require_builtin(&url, &api_key).await {
         return ApiTestResult {
             success: false,
             message,
@@ -469,6 +475,7 @@ pub async fn test_workbuddy_stream(
         level: "dim".to_string(),
     });
     let client = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(crate::workbuddy_probe::CONNECT_TIMEOUT)
         .build()
     {
@@ -651,7 +658,7 @@ pub async fn test_accio_stream(
     model: String,
     on_event: Channel<TestStreamEvent>,
 ) -> ApiTestResult {
-    if let Err(message) = crate::api_endpoints::require(&url).await {
+    if let Err(message) = crate::api_endpoints::require_builtin(&url, &api_key).await {
         return ApiTestResult {
             success: false,
             message,
@@ -717,7 +724,7 @@ pub async fn test_accio_stream(
         level: "info".to_string(),
     });
 
-    let client = reqwest::Client::new();
+    let client = match isolated_client() { Ok(c)=>c, Err(e)=>return e };
 
     // Claude 协议需要 x-api-key + anthropic-version 头；其余使用 Bearer
     let request = if matches!(protocol, AccioModelProtocol::AnthropicMessages) {

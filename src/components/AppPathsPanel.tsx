@@ -2284,7 +2284,7 @@ export function AppPathsPanel() {
       </div>
 
       {/* ── 底部保存栏 (苹果风毛玻璃悬浮 Dock 栏) ── */}
-      <div className="sticky bottom-0 z-20 mt-auto overflow-visible py-2.5 px-4 rounded-2xl bg-white/45 dark:bg-[#0c0e18]/45 backdrop-blur-xl backdrop-saturate-150 border border-white/60 dark:border-white/10 shadow-[0_4px_24px_-2px_rgba(0,0,0,0.06),inset_0_1px_1px_0_rgba(255,255,255,0.7)] dark:shadow-[0_4px_24px_-2px_rgba(0,0,0,0.3),inset_0_1px_1px_0_rgba(255,255,255,0.08)] flex-shrink-0 transition-all">
+      <div className="sticky bottom-0 z-20 mt-auto overflow-visible py-2.5 px-4 rounded-2xl bg-white dark:bg-[#0c0e18] border border-white/60 dark:border-white/10 shadow-sm dark:shadow-sm flex-shrink-0 transition-all">
         <div className="flex items-center justify-between gap-4">
           <div className="text-[11px] text-slate-500 dark:text-gray-400 font-medium flex items-center gap-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-teal-500" />

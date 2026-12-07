@@ -601,13 +601,12 @@ export function ChannelGroupMonitor({
 
       // 如果勾选了同步到所有工具
       if (syncToAllAgents) {
-        let plainKey = "";
-        try {
-          plainKey = await getTokenKey(selectedTokenId);
-          await applyApiKeyToAgents(plainKey);
-        } catch {}
+        const plainKey = await getTokenKey(selectedTokenId);
+        const applied = await applyApiKeyToAgents(plainKey);
+        const targets = Object.keys(applied).filter((id) => applied[id] === true);
+        if (!targets.length) throw new Error(t("tokenAccess.syncFailed"));
 
-        ["chatgpt", "claude", "workbuddy", "acciowork", "default"].forEach(
+        targets.forEach(
           (tid) => {
             try {
               localStorage.setItem(
@@ -622,7 +621,8 @@ export function ChannelGroupMonitor({
             detail: {
               id: updated.id,
               name: updated.name,
-              key: plainKey || updated.key,
+              key: plainKey,
+              targets,
               group: targetGroupName,
             },
           }),
@@ -817,7 +817,7 @@ export function ChannelGroupMonitor({
     <div
       className={cn(
         "rounded-2xl border transition-all duration-300 overflow-hidden",
-        "bg-white/70 dark:bg-[#101322]/70 backdrop-blur-md",
+        "bg-white dark:bg-[#101322]",
         "border-slate-200/90 dark:border-white/10 shadow-xs",
         className,
       )}
@@ -1902,7 +1902,7 @@ export function ChannelGroupMonitor({
         typeof document !== "undefined" &&
         createPortal(
           <div
-            className="fixed inset-0 top-11 z-[85] flex items-center justify-center p-4 sm:p-6 bg-slate-950/60 backdrop-blur-md select-none animate-in fade-in duration-200"
+            className="fixed inset-0 top-11 z-[85] flex items-center justify-center p-4 sm:p-6 bg-slate-950/60 select-none animate-in fade-in duration-200"
             onClick={(e) => {
               if (e.target === e.currentTarget) setCompareModalOpen(false);
             }}
@@ -2095,7 +2095,7 @@ export function ChannelGroupMonitor({
         typeof document !== "undefined" &&
         createPortal(
           <div
-            className="fixed inset-0 top-11 z-[90] flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-md select-none animate-in fade-in duration-200"
+            className="fixed inset-0 top-11 z-[90] flex items-center justify-center p-4 bg-slate-950/65 select-none animate-in fade-in duration-200"
             onClick={(e) => {
               if (
                 e.target === e.currentTarget &&

@@ -3,6 +3,7 @@ import { getLocale, t } from "./i18n";
 import { invoke as tauriInvoke, Channel } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { normalizeKeyGroups } from "./keys";
+import { accessToken } from "./token-access";
 import type {
   PricingCatalog,
   UsageQuery,
@@ -39,7 +40,33 @@ import type {
   TopupPaymentResult,
   AppInstallerInfo,
   AppDownloadEvent,
+  ToolMetadata,
+  ToolConfigState,
+  ToolConfigPayload,
 } from "../types";
+
+export type PendingWebsiteImport = {
+  explicitSource: boolean;
+  locale: string | null;
+  requestId: number;
+  toolId: string;
+  name: string;
+  siteUrl: string;
+  baseUrl: string;
+  model: string;
+  apiKeyPresent: boolean;
+};
+
+export const getPendingWebsiteImport = () =>
+  tauriInvoke<PendingWebsiteImport | null>("get_pending_website_import");
+
+export const completePendingWebsiteImport = (requestId: number) =>
+  tauriInvoke<void>("complete_pending_website_import", { requestId });
+
+export const confirmWebsiteImport = (requestId: number) =>
+  tauriInvoke<boolean>("confirm_website_import", { requestId });
+import { TOOL_CATALOG_FALLBACK } from "./tool-registry";
+import type { ToolProbeResult } from "./tool-save-flow";
 
 export const isTauri =
   typeof window !== "undefined" &&
@@ -423,6 +450,31 @@ export async function getAppPaths(): Promise<AppPathsConfig> {
   return invoke<AppPathsConfig>("get_app_paths");
 }
 
+export async function getToolCatalog(): Promise<ToolMetadata[]> {
+  if (!isTauri) return TOOL_CATALOG_FALLBACK;
+  return invoke<ToolMetadata[]>("get_tool_catalog");
+}
+
+export async function getToolConfig(toolId: string): Promise<ToolConfigState> {
+  if (!isTauri) throw new Error(t("toolDirectory.desktopOnly"));
+  return invoke<ToolConfigState>("get_tool_config", { toolId });
+}
+
+export async function saveToolConfig(payload: ToolConfigPayload): Promise<void> {
+  if (!isTauri) throw new Error(t("toolDirectory.desktopOnly"));
+  return invoke("save_tool_config", { payload });
+}
+
+export async function testToolConfig(payload: ToolConfigPayload): Promise<ToolProbeResult> {
+  if (!isTauri) throw new Error(t("toolDirectory.desktopOnly"));
+  return invoke("test_tool_config", { payload });
+}
+
+export async function fetchToolModels(payload: ToolConfigPayload): Promise<FetchedModel[]> {
+  if (!isTauri) throw new Error(t("toolDirectory.desktopOnly"));
+  return invoke<FetchedModel[]>("fetch_tool_models", { payload });
+}
+
 export async function saveAppPaths(config: AppPathsConfig): Promise<void> {
   return invoke("save_app_paths", { config });
 }
@@ -444,13 +496,13 @@ export async function browseAppPath(
 }
 
 export async function checkAppProcessStatus(
-  appType: "claude" | "codex" | "chatgpt" | "workbuddy" | "acciowork",
+  appType: string,
 ): Promise<boolean> {
   return invoke<boolean>("check_app_process_status", { appType });
 }
 
 export async function restartTargetApp(
-  appType: "claude" | "codex" | "chatgpt" | "workbuddy" | "acciowork",
+  appType: string,
   customPath?: string,
 ): Promise<string> {
   return invoke<string>("restart_target_app", { appType, customPath });
@@ -953,6 +1005,13 @@ export async function login2fa(
   return invoke<LoginSuccessData>("login_2fa", { flowToken, code });
 }
 
+export const rememberedLoginAccounts = () => invoke<string[]>("remembered_login_accounts");
+export const rememberLoginAccount = (account: string, password: string, userId: number) =>
+  invoke<void>("remember_login_account", { account, password, userId });
+export const forgetLoginAccount = (account: string) => invoke<void>("forget_login_account", { account });
+export const loginRememberedAccount = (account: string) =>
+  invoke<LoginResult>("login_remembered_account", { account });
+
 export async function getAuthState(): Promise<CurrentAuthState> {
   return invoke<CurrentAuthState>("get_auth_state");
 }
@@ -987,7 +1046,7 @@ export async function getKeyGroups(): Promise<import("./keys").KeyGroups> {
 export function saveAccountKey(
   id: number | null,
   form: import("./keys").KeyForm,
-): Promise<void> {
+): Promise<number | null> {
   return invoke("save_account_key", { id, form });
 }
 export function setAccountKeyStatus(id: number, status: number): Promise<void> {
@@ -998,16 +1057,24 @@ export function deleteAccountKey(id: number): Promise<void> {
 }
 
 export async function getTokenKey(tokenId: number): Promise<string> {
-  return invoke<string>("get_token_key", { tokenId });
+  try {
+    return await accessToken(tokenId,
+      (password) => invoke<string>("get_token_key", { tokenId, password }),
+      () => invoke<string>("rotate_user_token_key", { tokenId, confirmed: true }));
+  } catch (error) {
+    throw new Error(t(error === "TOKEN_KEY_CANCELLED" ? "tokenAccess.cancelled" : "tokenAccess.failed"));
+  }
 }
 
 export async function createUserToken(
   name: string,
   group?: string,
+  policy: "once" | "password" = "once",
 ): Promise<TokenItem> {
   return invoke<TokenItem>("create_user_token", {
     name,
     group: group ?? null,
+    policy,
   });
 }
 

@@ -1,7 +1,6 @@
 import { BRAND } from "../lib/brand";
 import { t, useLocale } from "../lib/i18n";
 import {
-  Boxes,
   LayoutDashboard,
   UserRound,
   Wrench,
@@ -17,7 +16,6 @@ import { cn } from "../lib/utils";
 
 export type AppSection =
   | "workspace"
-  | "models"
   | "keys"
   | "tickets"
   | "account"
@@ -33,16 +31,6 @@ const items = [
       return t("ui.d4c52dc041b4");
     },
     icon: LayoutDashboard,
-  },
-  {
-    id: "models",
-    get label() {
-      return t("nav.models");
-    },
-    get description() {
-      return t("ui.5adba45e4415");
-    },
-    icon: Boxes,
   },
   {
     id: "keys",
@@ -102,7 +90,7 @@ export default function AppSidebar({
     <aside
       aria-label={t("ui.fb1c7dc70a99")}
       className={cn(
-        "flex shrink-0 flex-col overflow-y-auto border-r border-slate-200/80 bg-white/75 backdrop-blur-xl transition-[width] duration-200 dark:border-white/[0.07] dark:bg-[#0d1019]/90",
+        "flex shrink-0 flex-col overflow-y-auto border-r border-slate-200 bg-white transition-[width] duration-200 dark:border-white/[0.07] dark:bg-[#090a0f]",
         collapsed ? "w-[72px] px-2 py-5" : "w-[216px] p-4",
       )}
     >

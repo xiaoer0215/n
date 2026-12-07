@@ -12,11 +12,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
 pub const BASE_URL: &str = env!("AI_HELPER_BRAND_SITE_URL");
+pub const API_BASE_URL: &str = env!("AI_HELPER_BRAND_API_URL");
 pub const AUTH_ORIGIN: &str = BASE_URL;
 
 pub fn is_site_host(host: Option<&str>) -> bool {
     let site = Url::parse(BASE_URL).expect("valid brand site URL");
     host.zip(site.host_str()).is_some_and(|(host, expected)| {
+        host.trim_start_matches("www.") == expected.trim_start_matches("www.")
+    })
+}
+
+pub fn is_api_host(host: Option<&str>) -> bool {
+    let api = Url::parse(API_BASE_URL).expect("valid brand API URL");
+    host.zip(api.host_str()).is_some_and(|(host, expected)| {
         host.trim_start_matches("www.") == expected.trim_start_matches("www.")
     })
 }
@@ -240,10 +248,6 @@ struct ApiResponse<T> {
     pub data: Option<T>,
 }
 
-#[derive(Debug, Deserialize)]
-struct ApiRawTokenKeyData {
-    pub key: String,
-}
 
 fn parse_api_response_body<T: serde::de::DeserializeOwned>(
     status: reqwest::StatusCode,
@@ -295,6 +299,8 @@ impl AuthManager {
     pub fn new() -> Self {
         let cookie_jar = Arc::new(Jar::default());
         let mut builder = Client::builder()
+            // Account requests, including login and token reveal, stay on the configured site.
+            .redirect(reqwest::redirect::Policy::none())
             .cookie_provider(cookie_jar.clone())
             .user_agent(desktop_user_agent())
             .timeout(Duration::from_secs(15))
@@ -1488,48 +1494,67 @@ pub async fn get_user_tokens() -> Result<Vec<TokenItem>, String> {
 }
 
 /// 获取某个 Token 的真实明文 API Key (调用 POST /api/token/:id/key)
-pub async fn get_token_key(token_id: i64) -> Result<String, String> {
+pub async fn get_token_key(token_id: i64, password: Option<String>, rotate: bool) -> Result<String, String> {
+    if token_id <= 0 { return Err("Invalid token ID".into()); }
     let token = ensure_access_token().await?;
-    let mgr = AUTH_MGR.lock().await;
+    let client = { AUTH_MGR.lock().await.client.clone() };
 
-    let url = format!("{}/api/token/{}/key", BASE_URL, token_id);
-    let resp = mgr
-        .client
-        .post(&url)
-        .header(AUTHORIZATION, format!("Bearer {}", token))
-        .send()
-        .await
-        .map_err(|e| format!("读取明文 API Key 失败: {e}"))?;
-
-    let status = resp.status();
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("读取明文 API Key 响应失败: {e}"))?;
-
-    let parsed: ApiResponse<ApiRawTokenKeyData> =
-        parse_api_response_body(status, &text, "读取明文 API Key")?;
-
-    if !parsed.success {
-        return Err(if parsed.message.is_empty() {
-            "无法读取该 API Key 的明文，可能已被禁用或删除".to_string()
-        } else {
-            parsed.message
-        });
+    let operation = if rotate { "rotate-key" } else { "key" };
+    let mut request = client.post(format!("{BASE_URL}/api/token/{token_id}/{operation}"))
+        .bearer_auth(token).header(ORIGIN, AUTH_ORIGIN);
+    if let Some(password) = password {
+        if rotate || password.is_empty() { return Err("TOKEN_KEY_FAILED".into()); }
+        request = request.json(&serde_json::json!({"password":password}));
     }
-
-    let key_data = parsed.data.ok_or_else(|| "返回数据为空".to_string())?;
-
-    let mut key = key_data.key.trim().to_string();
-    if !key.starts_with("sk-") {
-        key = format!("sk-{}", key);
-    }
-
+    let resp = request.send().await.map_err(|_| "TOKEN_KEY_FAILED")?;
+    let ok = resp.status().is_success();
+    let body: serde_json::Value = resp.json().await.map_err(|_| "TOKEN_KEY_FAILED")?;
+    let key = parse_key_result(ok, &body)?;
+    crate::external_api::remember_site_key(&key, BASE_URL)?;
     Ok(key)
 }
 
+pub(crate) async fn is_current_session_secret(value: &str) -> bool {
+    let mgr = AUTH_MGR.lock().await;
+    if mgr.access_token.as_deref() == Some(value) || mgr.session_sid.as_deref() == Some(value) { return true; }
+    reqwest::Url::parse(&format!("{BASE_URL}/api/user/auth")).ok()
+        .and_then(|url|mgr.cookie_jar.cookies(&url))
+        .and_then(|s|s.to_str().ok().map(str::to_owned))
+        .is_some_and(|s|s.split(';').filter_map(|c|c.trim().split_once('=')).any(|(_,v)|v == value))
+}
+
+fn parse_key_result(ok: bool, body: &serde_json::Value) -> Result<String, String> {
+    if !ok || body["success"].as_bool() != Some(true) {
+        return Err(match body["code"].as_str() {
+            Some(code @ ("TOKEN_KEY_REVEAL_EXPIRED" | "TOKEN_KEY_PASSWORD_NOT_SET" | "TOKEN_KEY_PASSWORD_REQUIRED")) => code,
+            _ => "TOKEN_KEY_FAILED",
+        }.into());
+    }
+    let key = body["data"]["key"].as_str().map(str::trim)
+        .filter(|key| !key.is_empty() && !key.contains('*') && !key.chars().any(char::is_whitespace))
+        .ok_or("TOKEN_KEY_FAILED")?;
+    Ok(if key.starts_with("sk-") { key.into() } else { format!("sk-{key}") })
+}
+
+#[cfg(test)]
+mod token_key_result_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn key_result_preserves_only_explicit_error_codes() {
+        for code in ["TOKEN_KEY_REVEAL_EXPIRED","TOKEN_KEY_PASSWORD_NOT_SET","TOKEN_KEY_PASSWORD_REQUIRED"] {
+            assert_eq!(parse_key_result(true,&json!({"success":false,"code":code})), Err(code.into()));
+        }
+        assert_eq!(parse_key_result(false,&json!({"message":"secret-fixture"})), Err("TOKEN_KEY_FAILED".into()));
+        assert!(parse_key_result(true,&json!({"success":true,"data":{"key":"ab******cd"}})).is_err());
+        assert_eq!(parse_key_result(true,&json!({"success":true,"data":{"key":"fixture"}})), Ok("sk-fixture".into()));
+    }
+}
+
 /// 快速在 bob-api 创建一个新的普通令牌（可选指定分组）
-pub async fn create_user_token(name: String, group: Option<String>) -> Result<TokenItem, String> {
+pub async fn create_user_token(name: String, group: Option<String>, policy: Option<String>) -> Result<TokenItem, String> {
+    let policy = policy.as_deref().unwrap_or("once");
+    if !matches!(policy, "once" | "password") { return Err("Invalid key reveal policy".into()); }
     let token = ensure_access_token().await?;
     let mgr = AUTH_MGR.lock().await;
 
@@ -1537,6 +1562,7 @@ pub async fn create_user_token(name: String, group: Option<String>) -> Result<To
     let url = format!("{}/api/token/", BASE_URL);
     let body = serde_json::json!({
         "name": name.trim(),
+        "key_reveal_policy": policy,
         "expired_time": -1,
         "remain_quota": 0,
         "unlimited_quota": true,
@@ -1577,12 +1603,10 @@ pub async fn create_user_token(name: String, group: Option<String>) -> Result<To
 
     drop(mgr);
 
-    // 重新检索该名称的令牌
-    let tokens = get_user_tokens().await?;
-    tokens
-        .into_iter()
-        .find(|t| t.name == name)
-        .ok_or_else(|| "令牌创建成功，但刷新列表时未找到刚创建的记录".to_string())
+    let id = parsed.data.and_then(|v| v["id"].as_i64()).filter(|v| *v > 0)
+        .ok_or("令牌已创建，但未返回编号，请刷新列表")?;
+    let item = crate::account_keys::get_account_key(id).await?;
+    serde_json::from_value(item).map_err(|_| "令牌已创建，但详情格式不正确".into())
 }
 
 /// 更新已有 API Key 的所属分组 (调用 PUT /api/token/)
@@ -1711,6 +1735,7 @@ pub async fn apply_api_key_to_agents(
     {
         return Err("请选择有效密钥与目标 Agent".into());
     }
+    crate::external_api::remember_site_key(api_key.trim(), BASE_URL)?;
     let default_url = crate::api_endpoints::resolve("").await?;
     let mut results = HashMap::new();
 
@@ -1719,6 +1744,7 @@ pub async fn apply_api_key_to_agents(
             "codex" | "chatgpt" => {
                 // 读取当前已有配置
                 let cur = crate::codex::get_codex_config().ok();
+                if let Some(c) = &cur { if !c.base_url.is_empty() && crate::api_endpoints::require_builtin(&c.base_url, &c.api_key).await.is_err() {results.insert("chatgpt".into(),false); continue;} }
                 let url = crate::api_endpoints::resolve(
                     cur.as_ref()
                         .map(|c| c.base_url.as_str())
@@ -1738,6 +1764,7 @@ pub async fn apply_api_key_to_agents(
             }
             "claude" => {
                 let cur = crate::claude::get_claude_config().ok();
+                if let Some(c) = &cur { if !c.base_url.is_empty() && crate::api_endpoints::require_builtin(&c.base_url, &c.api_key).await.is_err() {results.insert("claude".into(),false); continue;} }
                 let url = crate::api_endpoints::resolve(
                     cur.as_ref()
                         .map(|c| c.base_url.as_str())
@@ -1757,6 +1784,7 @@ pub async fn apply_api_key_to_agents(
             }
             "workbuddy" => {
                 let cur = crate::workbuddy::get_workbuddy_config().ok();
+                if let Some(c) = &cur { if !c.base_url.is_empty() && crate::api_endpoints::require_builtin(&c.base_url, &c.api_key).await.is_err() {results.insert("workbuddy".into(),false); continue;} }
                 let url = crate::api_endpoints::resolve(
                     cur.as_ref()
                         .map(|c| c.base_url.as_str())
@@ -1806,6 +1834,7 @@ pub async fn apply_api_key_to_agents(
             }
             "accio" | "acciowork" => {
                 let cur = crate::accio::config::load_accio_config();
+                if !cur.base_url.is_empty() && crate::api_endpoints::require_builtin(&cur.base_url,&cur.api_key).await.is_err(){ results.insert("acciowork".into(),false); continue; }
                 let config = crate::accio::config::AccioConfig {
                     base_url: crate::api_endpoints::resolve(&cur.base_url).await?,
                     api_key: api_key.clone(),

@@ -613,7 +613,7 @@ export function HealthTrendVisualizer({
         {/* ── 动态跟随悬停 Tooltip (精致玻璃拟态卡片) ── */}
         {activeTooltip && (
           <div
-            className="absolute -top-2 pointer-events-none z-30 px-3 py-2 rounded-xl bg-slate-900/95 dark:bg-zinc-900/95 text-white text-[11px] shadow-2xl border border-white/10 whitespace-nowrap transition-all duration-75 flex flex-col gap-1 backdrop-blur-md"
+            className="absolute -top-2 pointer-events-none z-30 px-3 py-2 rounded-xl bg-slate-900/95 dark:bg-zinc-900/95 text-white text-[11px] shadow-2xl border border-white/10 whitespace-nowrap transition-all duration-75 flex flex-col gap-1"
             style={{
               left: `${Math.max(12, Math.min(88, activeTooltip.xPercent))}%`,
               transform: "translate(-50%, -100%)",

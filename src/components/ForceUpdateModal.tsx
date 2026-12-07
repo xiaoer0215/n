@@ -373,7 +373,7 @@ export function ForceUpdateModal({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        className="fixed inset-0 top-11 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xl"
+        className="fixed inset-0 top-11 z-50 flex items-center justify-center p-4 bg-slate-950/80"
       >
         <motion.div
           initial={{ scale: 0.92, opacity: 0, y: 15 }}
@@ -382,7 +382,7 @@ export function ForceUpdateModal({
           className="relative w-full max-w-lg rounded-2xl border border-blue-500/30 bg-[#0f1322] text-slate-100 shadow-[0_20px_60px_-15px_rgba(30,58,138,0.5)] overflow-hidden"
         >
           {/* 顶部流光色条 */}
-          <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500" />
+          <div className="absolute top-0 left-0 right-0 h-1 bg-blue-500" />
 
           {/* 右上角关闭按钮 */}
           <button
@@ -395,7 +395,7 @@ export function ForceUpdateModal({
 
           {/* 头部图标与版本展示 */}
           <div className="p-6 pb-4 flex flex-col items-center text-center">
-            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-600/30 to-purple-600/30 border border-blue-500/40 flex items-center justify-center shadow-lg shadow-blue-500/20 mb-3">
+            <div className="w-14 h-14 rounded-2xl bg-blue-600/30 border border-blue-500/40 flex items-center justify-center shadow-lg shadow-blue-500/20 mb-3">
               {phase === "ready" ? (
                 <CheckCircle2 className="w-7 h-7 text-emerald-400 animate-bounce" />
               ) : phase === "error" ? (
@@ -474,7 +474,7 @@ export function ForceUpdateModal({
                 </div>
                 <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
                   <motion.div
-                    className="h-full bg-gradient-to-r from-blue-500 to-indigo-500 rounded-full"
+                    className="h-full bg-blue-500 rounded-full"
                     style={{ width: `${Math.max(pct, 5)}%` }}
                     transition={{ ease: "easeOut", duration: 0.2 }}
                   />
@@ -513,7 +513,7 @@ export function ForceUpdateModal({
               <div className="flex gap-2">
                 <button
                   onClick={onRestart}
-                  className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 text-white font-medium text-xs shadow-lg shadow-green-500/25 transition-all active:scale-95 cursor-pointer"
+                  className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-green-600 hover:bg-green-500 text-white font-medium text-xs shadow-lg shadow-green-500/25 transition-all active:scale-95 cursor-pointer"
                 >
                   <RotateCcw size={14} />
                   <span>

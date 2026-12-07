@@ -23,7 +23,7 @@ import {
   KeyRound,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { WorkbuddyIcon } from "./BrandIcons";
+import { ToolHeadingIcon } from "./ToolIcon";
 import {
   deleteWorkbuddyModel,
   fetchCodexModels,
@@ -32,7 +32,6 @@ import {
 import { ConfigPathBar } from "./ConfigPathBar";
 import { NodeCardSelector } from "./NodeCardSelector";
 import { ApiKeyInput } from "./ApiKeyInput";
-import { ChannelGroupMonitor } from "./ChannelGroupMonitor";
 import { ModelInput } from "./ModelInput";
 import { Label } from "./ui/label";
 import { cn } from "../lib/utils";
@@ -438,9 +437,7 @@ export function WorkbuddyPanel() {
       {/* ── 顶部面板标题栏 ── */}
       <div className="tool-panel-header flex flex-col gap-4 pb-5 border-b border-slate-200/80 dark:border-white/10 flex-shrink-0">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-600 border border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-400 dark:border-emerald-500/30 flex items-center justify-center flex-shrink-0 shadow-xs">
-            <WorkbuddyIcon size={22} />
-          </div>
+          <ToolHeadingIcon id="workbuddy" />
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-base font-bold text-slate-900 dark:text-white">
@@ -645,12 +642,6 @@ export function WorkbuddyPanel() {
               </div>
             </SpotlightCard>
 
-            {/* 实时通道分组健康监控面板（概览模式直接呈现） */}
-            <ChannelGroupMonitor
-              toolName="WorkBuddy"
-              toolId="workbuddy"
-              accentColor="emerald"
-            />
           </div>
         ) : (
           /* ── 步骤化引导视图 ── */
@@ -1135,8 +1126,8 @@ export function WorkbuddyPanel() {
         )}
       </div>
 
-      {/* ── 底部操作栏 (苹果风毛玻璃悬浮 Dock 栏) ── */}
-      <div className="sticky bottom-4 z-20 mt-auto py-2.5 px-4 rounded-2xl bg-white/45 dark:bg-[#0c0e18]/45 backdrop-blur-xl backdrop-saturate-150 border border-white/60 dark:border-white/10 shadow-[0_4px_24px_-2px_rgba(0,0,0,0.06),inset_0_1px_1px_0_rgba(255,255,255,0.7)] dark:shadow-[0_4px_24px_-2px_rgba(0,0,0,0.3),inset_0_1px_1px_0_rgba(255,255,255,0.08)] flex-shrink-0 transition-all">
+      {/* ── 底部操作栏 ── */}
+      <div className="sticky bottom-4 z-20 mt-auto py-2.5 px-4 rounded-2xl bg-white dark:bg-[#0c0e18] border border-white/60 dark:border-white/10 shadow-sm dark:shadow-sm flex-shrink-0 transition-all">
         {showSummary ? (
           <div className="workspace-summary-actions flex flex-wrap items-center justify-between gap-3">
             {/* 左侧：辅助动作与状态指示 */}
@@ -1144,7 +1135,7 @@ export function WorkbuddyPanel() {
               <button
                 type="button"
                 onClick={() => goToStep(0)}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white/60 hover:bg-white/90 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs backdrop-blur-xs cursor-pointer"
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white hover:bg-white text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs cursor-pointer"
                 title={t("ui.b0af77432854")}
               >
                 <RefreshCw
@@ -1186,7 +1177,7 @@ export function WorkbuddyPanel() {
                 <button
                   type="button"
                   onClick={handlePrev}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white/60 hover:bg-white/90 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs backdrop-blur-xs cursor-pointer"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white hover:bg-white text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs cursor-pointer"
                 >
                   <ChevronLeft size={14} />
                   <span>{t("common.previous")}</span>

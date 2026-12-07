@@ -7,7 +7,7 @@ import "./index.css";
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <ThemeProvider defaultTheme="dark" storageKey="ai-helper-theme">
+    <ThemeProvider defaultTheme="system" storageKey="ai-helper-theme">
       <LocaleSync />
       <App />
     </ThemeProvider>

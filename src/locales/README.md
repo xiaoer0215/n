@@ -10,7 +10,7 @@ AI Helper 使用 Tauri + React，前端通过 i18next / react-i18next 读取此�
 
 修改翻译只需编辑相应 JSON 后重新构建软件。增加新语言时，添加完整 JSON、在 `languages.json` 注册，同时在 `src-tauri/src/native_locale.rs` 的资源映射中注册。语言偏好保存在现有应用的 `ai-helper.preferences.v1` 本地设置中，切换立即生效，下次启动保留，未知语言代码回退简体中文。
 
-网站返回的账号名、模型名和错误详情保留来源内容。网站分组使用两套内容：软件简体中文和繁体中文统一优先读取 `zh_tw`（兼容旧 `zh` / `zh_cn`），其他语言读取 `en`；英文分组说明读取 `description_en`。通过 `src/lib/site-content.ts` 统一用于密钥列表/编辑/详情、工具分组监控、账户、使用记录和模型广场，所有请求仍提交原始分组编号。缺少翻译时名称回退原始编号，说明沿用网站的回退规则。货币继续使用 USD。
+网站返回的账号名、模型名和错误详情保留来源内容。网站分组使用两套内容：软件简体中文和繁体中文统一优先读取 `zh_tw`（兼容旧 `zh` / `zh_cn`），其他语言读取 `en`；英文分组说明读取 `description_en`。通过 `src/lib/site-content.ts` 统一用于密钥列表/编辑/详情、工具分组监控、账户、使用记录，所有请求仍提交原始分组编号。缺少翻译时名称回退原始编号，说明沿用网站的回退规则。货币继续使用 USD。
 
 API 节点同样由 `site-content.ts` 读取网站 `/api/status` 的 `api_endpoints`，展示首选和备用地址；原有自定义配置保持可选。账户网站地址保持 `https://www.uocode.com`。`python output/playwright/verify-site-content.py` 使用隔离数据验证七语言名称/说明、原始分组值和节点选择。
 

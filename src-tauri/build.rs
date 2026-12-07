@@ -2,30 +2,7 @@ fn main() {
     configure_brand_identity();
     tauri_build::build();
 
-    // Windows: Embed Common Controls v6 manifest for test binaries
-    //
-    // When running `cargo test`, the generated test executables don't include
-    // the standard Tauri application manifest. Without Common Controls v6,
-    // `tauri::test` calls fail with STATUS_ENTRYPOINT_NOT_FOUND.
-    //
-    // This workaround:
-    // 1. Embeds the manifest into test binaries via /MANIFEST:EMBED
-    // 2. Uses /MANIFEST:NO for the main binary to avoid duplicate resources
-    //    (Tauri already handles manifest embedding for the app binary)
-    #[cfg(target_os = "windows")]
-    {
-        let manifest_path = std::path::PathBuf::from(
-            std::env::var("CARGO_MANIFEST_DIR").expect("missing CARGO_MANIFEST_DIR"),
-        )
-        .join("common-controls.manifest");
-        let manifest_arg = format!("/MANIFESTINPUT:{}", manifest_path.display());
-
-        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
-        println!("cargo:rustc-link-arg={}", manifest_arg);
-        // Avoid duplicate manifest resources in binary builds.
-        println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
-        println!("cargo:rerun-if-changed={}", manifest_path.display());
-    }
+    // tauri-build links its Windows manifest resource into both app and test binaries.
 }
 
 fn configure_brand_identity() {
@@ -94,6 +71,7 @@ fn configure_brand_identity() {
     println!("cargo:rustc-env=AI_HELPER_BRAND_USER_AGENT_NAME={user_agent_name}");
     for (field, variable) in [
         ("siteUrl", "AI_HELPER_BRAND_SITE_URL"),
+        ("apiUrl", "AI_HELPER_BRAND_API_URL"),
         ("repository", "AI_HELPER_BRAND_REPOSITORY"),
         ("updateManifestUrl", "AI_HELPER_BRAND_UPDATE_URL"),
     ] {

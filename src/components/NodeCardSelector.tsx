@@ -1,6 +1,7 @@
 import { t, useLocale } from "../lib/i18n";
 import { Server, Check, Zap } from "lucide-react";
 import { cn } from "../lib/utils";
+import { Button } from "./ui/button";
 import {
   parseApiEndpoints,
   sameEndpoint,
@@ -13,6 +14,7 @@ interface NodeCardSelectorProps {
   onChange: (url: string) => void;
   accentColor?: "blue" | "purple" | "emerald" | "orange";
   className?: string;
+  compact?: boolean;
 }
 
 export function NodeCardSelector({
@@ -20,6 +22,7 @@ export function NodeCardSelector({
   onChange,
   accentColor = "blue",
   className,
+  compact = false,
 }: NodeCardSelectorProps) {
   useLocale();
   const site = useSiteContent();
@@ -40,6 +43,15 @@ export function NodeCardSelector({
       )}
       {endpoints.map(({ url, isDefault }) => {
         const selected = sameEndpoint(value, url);
+        if (compact) return (
+          <Button key={url} type="button" variant="outline" aria-pressed={selected} onClick={() => onChange(url)}
+            className={cn("h-auto min-w-0 justify-start gap-2 rounded-md px-3 py-2.5 text-left", selected && "border-orange-500/70 bg-orange-500/5")}>
+            <Server className="h-4 w-4 shrink-0 text-slate-500" />
+            <span className="min-w-0 flex-1 truncate text-xs" title={url}>{url}</span>
+            {isDefault && <span className="shrink-0 text-[10px] text-slate-500">{t("nodes.default")}</span>}
+            {selected && <Check className="h-3.5 w-3.5 shrink-0 text-orange-500" />}
+          </Button>
+        );
         const meta = {
           name: isDefault ? t("nodes.primary") : t("nodes.backup"),
           tag: isDefault ? t("nodes.default") : t("nodes.backupTag"),

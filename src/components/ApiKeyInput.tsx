@@ -16,7 +16,6 @@ import { Input } from "./ui/input";
 import { cn } from "../lib/utils";
 import { useAuth } from "../lib/useAuth";
 import { TokenSelectModal } from "./auth/TokenSelectModal";
-import { ChannelGroupMonitor } from "./ChannelGroupMonitor";
 import { getUserTokens } from "../lib/api";
 import type { TokenItem } from "../types";
 import type { BoundTokenInfo } from "../lib/useBoundTokenGroup";
@@ -60,7 +59,6 @@ export function ApiKeyInput({
   securityNote,
   hideHeader = false,
   hideFooter = false,
-  hideGroupMonitor = false,
   compact = false,
   className,
   onBoundTokenChange,
@@ -752,19 +750,6 @@ export function ApiKeyInput({
               </span>
             )}
           </div>
-        </div>
-      )}
-
-      {/* 底部通道分组健康稳定性监控面板 (在四个工具中均在此配置 Key 下方复用呈现) */}
-      {!hideGroupMonitor && !compact && (
-        <div className="mt-3.5">
-          <ChannelGroupMonitor
-            currentGroupName={boundToken?.group}
-            toolName={toolName}
-            toolId={effectiveToolId}
-            accentColor={accentColor}
-            onOpenTokenSelect={() => setLocalTokenModalOpen(true)}
-          />
         </div>
       )}
 

@@ -14,6 +14,9 @@ pub struct ClaudeConfig {
 }
 
 pub fn claude_config_path() -> Result<PathBuf, AppError> {
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|s| !s.is_empty()) {
+        return Ok(PathBuf::from(dir).join("settings.json"));
+    }
     let home = dirs::home_dir()
         .ok_or_else(|| AppError::ConfigNotFound("无法获取用户主目录".to_string()))?;
     Ok(home.join(".claude").join("settings.json"))
@@ -44,6 +47,11 @@ fn parse_claude_content(
                     }
                     if let Some(key) = env.get("ANTHROPIC_AUTH_TOKEN") {
                         api_key = key.as_str().unwrap_or("").to_string();
+                    }
+                    if api_key.is_empty() {
+                        if let Some(key) = env.get("ANTHROPIC_API_KEY") {
+                            api_key = key.as_str().unwrap_or("").to_string();
+                        }
                     }
                     if model.is_empty() {
                         if let Some(m) = env.get("ANTHROPIC_MODEL").and_then(|v| v.as_str()) {
@@ -117,13 +125,21 @@ pub fn get_claude_config() -> Result<ClaudeConfig, AppError> {
 }
 
 pub fn prepare_claude_json(url: &str, api_key: &str, model: Option<&str>) -> Value {
+    prepare_claude_config(url, api_key, model, "ANTHROPIC_AUTH_TOKEN")
+}
+
+pub fn prepare_claude_api_key_json(url: &str, api_key: &str, model: Option<&str>) -> Value {
+    prepare_claude_config(url, api_key, model, "ANTHROPIC_API_KEY")
+}
+
+fn prepare_claude_config(url: &str, api_key: &str, model: Option<&str>, key_name: &str) -> Value {
     let mut env = serde_json::Map::new();
     env.insert(
         "ANTHROPIC_BASE_URL".to_string(),
         Value::String(url.to_string()),
     );
     env.insert(
-        "ANTHROPIC_AUTH_TOKEN".to_string(),
+        key_name.to_string(),
         Value::String(api_key.to_string()),
     );
 
@@ -149,6 +165,23 @@ pub fn set_claude_config(
     api_key: String,
     model: Option<String>,
 ) -> Result<(), AppError> {
+    set_claude_config_with(url, api_key, model, prepare_claude_json)
+}
+
+pub fn set_claude_api_key_config(
+    url: String,
+    api_key: String,
+    model: Option<String>,
+) -> Result<(), AppError> {
+    set_claude_config_with(url, api_key, model, prepare_claude_api_key_json)
+}
+
+fn set_claude_config_with(
+    url: String,
+    api_key: String,
+    model: Option<String>,
+    prepare: fn(&str, &str, Option<&str>) -> Value,
+) -> Result<(), AppError> {
     let path = claude_config_path()?;
 
     if let Some(parent) = path.parent() {
@@ -158,13 +191,16 @@ pub fn set_claude_config(
     // 写入前自动将旧配置文件归档备份至 .bak，然后彻底清除旧内容重新写入纯净配置
     if path.exists() {
         let bak_path = path.with_extension("json.bak");
-        let _ = std::fs::copy(&path, &bak_path);
-        let _ = std::fs::remove_file(&path);
+        std::fs::copy(&path, &bak_path)?;
     }
 
-    let json = prepare_claude_json(&url, &api_key, model.as_deref());
+    let json = prepare(&url, &api_key, model.as_deref());
 
-    std::fs::write(&path, serde_json::to_string_pretty(&json)?)?;
+    use std::io::Write;
+    let mut staged = tempfile::NamedTempFile::new_in(path.parent().expect("settings.json has a directory"))?;
+    staged.write_all(serde_json::to_string_pretty(&json)?.as_bytes())?;
+    staged.as_file().sync_all()?;
+    staged.persist(&path).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -235,5 +271,14 @@ mod tests {
         assert_eq!(json["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-test");
         assert!(json.get("model").is_none());
         assert!(json["env"].get("ANTHROPIC_MODEL").is_none());
+    }
+
+    #[test]
+    fn imported_api_key_uses_anthropic_api_key_and_remains_readable() {
+        let json = prepare_claude_api_key_json("https://api.example.com", "sk-test", Some("claude-test"));
+        assert_eq!(json["env"]["ANTHROPIC_API_KEY"], "sk-test");
+        assert!(json["env"].get("ANTHROPIC_AUTH_TOKEN").is_none());
+        let cfg = parse_claude_content(&json.to_string(), "", true, true, None);
+        assert_eq!(cfg.api_key, "sk-test");
     }
 }

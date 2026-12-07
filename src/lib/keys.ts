@@ -11,6 +11,7 @@ export interface AccountKey extends TokenItem {
   allow_ips: string | null;
 }
 export interface KeyForm {
+  key_reveal_policy?: "once" | "password";
   name: string;
   remain_quota: number;
   unlimited_quota: boolean;

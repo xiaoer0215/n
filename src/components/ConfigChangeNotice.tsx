@@ -20,9 +20,16 @@ export function useConfigReload(agent: Agent, reload: () => unknown) {
     return () => window.removeEventListener("reload-workspace-config", handle);
   }, [agent]);
 }
-export default function ConfigChangeNotice() {
+export default function ConfigChangeNotice({ agent }: { agent: Agent | null }) {
   useLocale();
   const [changed, setChanged] = useState<Agent[]>([]);
+  const [custom, setCustom] = useState(() => new URL(location.href).searchParams.get("apiSource") === "custom");
+  useEffect(() => {
+    const sync = () => setCustom(new URL(location.href).searchParams.get("apiSource") === "custom");
+    sync();
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, [agent]);
   useEffect(() => {
     if (!isTauri) return;
     let active = true,
@@ -67,7 +74,8 @@ export default function ConfigChangeNotice() {
       window.removeEventListener("local-config-saved", saved);
     };
   }, []);
-  if (!changed.length) return null;
+  if (!agent || custom || !changed.includes(agent)) return null;
+  const dismiss = () => setChanged(old => old.filter(item => item !== agent));
   return (
     <div
       className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-5 py-2 text-xs text-amber-800 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-300"
@@ -75,24 +83,20 @@ export default function ConfigChangeNotice() {
     >
       <span>
         {t("feature.configChanged", {
-          tools: changed.map((a) => agentNames[a]).join(", "),
+          tools: agentNames[agent],
         })}
       </span>
       <div className="flex gap-2">
         <button
           className={buttonClass}
           onClick={() => {
-            changed.forEach((agent) =>
-              window.dispatchEvent(
-                new CustomEvent("reload-workspace-config", { detail: agent }),
-              ),
-            );
-            setChanged([]);
+            window.dispatchEvent(new CustomEvent("reload-workspace-config", { detail: agent }));
+            dismiss();
           }}
         >
           {t("common.reload")}
         </button>
-        <button className={buttonClass} onClick={() => setChanged([])}>
+        <button className={buttonClass} onClick={dismiss}>
           {t("feature.later")}
         </button>
       </div>
