@@ -1,4 +1,6 @@
-use crate::accio::config::{load_accio_config, save_accio_config, AccioConfig};
+use crate::accio::config::{
+    load_accio_config, model_source_fingerprint, save_accio_config, AccioConfig,
+};
 use crate::accio::protocol::{self, accio_to_openai, format_accio_sse, ApiEndpoint, SSE_HEARTBEAT};
 use axum::{
     body::{Body, Bytes},
@@ -12,6 +14,7 @@ use flate2::read::GzDecoder;
 use futures_util::Stream;
 use reqwest::Client;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::io::Read;
 use std::{
     pin::Pin,
@@ -19,7 +22,10 @@ use std::{
     task::{Context, Poll},
     time::{Duration, Instant},
 };
-use tokio::{net::TcpListener, sync::oneshot};
+use tokio::{
+    net::TcpListener,
+    sync::{oneshot, Mutex as TokioMutex},
+};
 use tower_http::cors::CorsLayer;
 
 /// 用于 Axum Body::from_stream 的 MPSC Receiver Stream 适配器
@@ -39,6 +45,263 @@ pub struct BridgeHandle {
 }
 
 static RUNNING_BRIDGE: Mutex<Option<BridgeHandle>> = Mutex::new(None);
+// Serialize startup and port recovery so concurrent callers cannot create
+// two bridges that race for the same preferred port.
+static START_BRIDGE: TokioMutex<()> = TokioMutex::const_new(());
+static INSTANCE_TOKEN: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn current_instance_token() -> Option<String> {
+    INSTANCE_TOKEN.lock().ok()?.clone()
+}
+
+/// 获取（必要时生成）实例凭据。凭据在 AI Helper 进程生命周期内保持不变，
+/// 使 Bridge 因改端口或重启而重新监听时，已注入旧凭据的 Accio 进程无需重启即可继续访问。
+fn ensure_instance_token() -> String {
+    let mut guard = INSTANCE_TOKEN.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(crate::instance_auth::generate_instance_token)
+        .clone()
+}
+
+/// 注入给 Accio 的网关根地址：`http://127.0.0.1:<port>/i/<token>`。
+/// Accio 以字符串拼接方式在其后追加 `/api/...`，凭据随路径到达 Bridge 并在路由前被校验、剥离。
+/// 仅 Windows/macOS 会拉起 Accio，其他平台只在测试中使用。
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
+pub fn accio_gateway_base_url(port: u16) -> Option<String> {
+    let token = current_instance_token()?;
+    Some(format!(
+        "http://127.0.0.1:{port}{}{token}",
+        crate::instance_auth::INSTANCE_PATH_PREFIX
+    ))
+}
+
+const MODEL_LIST_TTL: Duration = Duration::from_secs(300);
+
+static IS_REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct ModelListCache {
+    fingerprint: String,
+    models: Vec<String>,
+    fetched_at: Instant,
+}
+
+static MODEL_LIST_CACHE: Mutex<Option<ModelListCache>> = Mutex::new(None);
+
+/// 配置或 Key 变更后丢弃内存中的模型列表，迫使下次按新凭据实时拉取。
+pub fn invalidate_model_list_cache() {
+    *MODEL_LIST_CACHE.lock().unwrap() = None;
+}
+
+pub async fn refresh_model_list_cache() {
+    if IS_REFRESHING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    struct RefreshGuard;
+    impl Drop for RefreshGuard {
+        fn drop(&mut self) {
+            IS_REFRESHING.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _guard = RefreshGuard;
+    let config = load_accio_config();
+    let count = fetch_and_cache_model_ids(&config).await.len();
+    log::info!("Accio 已按当前 Key 刷新模型列表，共 {count} 个真实可用模型");
+}
+
+fn provider_source_label(base_url: Option<&str>) -> String {
+    if let Some(url) = base_url {
+        let trimmed = url.trim();
+        if let Ok(parsed) = reqwest::Url::parse(trimmed) {
+            if let Some(host) = parsed.host_str() {
+                if !host.is_empty() {
+                    return host.to_string();
+                }
+            }
+        }
+    }
+    "ne.aineapi.com".to_string()
+}
+
+fn model_entry(id: &str, is_default: bool, source_label: &str) -> Value {
+    json!({
+        "modelCode": id,
+        "modelName": id,
+        "modelDisplayName": id,
+        "modelDesc": format!("{id} via {source_label}"),
+        "visible": true,
+        "isDefault": is_default,
+        "freeUse": true,
+        "multimodal": true,
+        "contextWindow": get_model_context_window(id),
+        "reasoningEfforts": ["low", "medium", "high"],
+        "defaultReasoningEffort": "medium"
+    })
+}
+
+/// 仅用当前 Key 真实可用的模型组装 Accio `/api/llm/config/v2` 载荷，不注入写死预设。
+pub fn build_provider_payload_with_source(
+    selected_model: &str,
+    model_ids: &[String],
+    base_url: Option<&str>,
+) -> Value {
+    let source_label = provider_source_label(base_url);
+    let selected = selected_model.trim();
+    let mut seen = HashSet::new();
+    let mut ordered = Vec::new();
+
+    if !selected.is_empty() && model_ids.iter().any(|id| id.trim() == selected) {
+        ordered.push(selected.to_string());
+        seen.insert(selected.to_string());
+    }
+
+    for id in model_ids {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+            continue;
+        }
+        ordered.push(trimmed.to_string());
+    }
+
+    let model_list: Vec<Value> = ordered
+        .iter()
+        .map(|id| model_entry(id, id == selected, &source_label))
+        .collect();
+
+    json!([{
+        "provider": "ai-helper",
+        "providerDisplayName": format!("AI-Helper ({source_label})"),
+        "modelList": model_list
+    }])
+}
+
+#[cfg(test)]
+fn build_provider_payload(selected_model: &str, model_ids: &[String]) -> Value {
+    build_provider_payload_with_source(selected_model, model_ids, None)
+}
+
+fn remember_model_list(fingerprint: String, models: Vec<String>) {
+    *MODEL_LIST_CACHE.lock().unwrap() = Some(ModelListCache {
+        fingerprint,
+        models,
+        fetched_at: Instant::now(),
+    });
+}
+
+fn cached_model_list(fingerprint: &str, allow_stale: bool) -> Option<Vec<String>> {
+    let guard = MODEL_LIST_CACHE.lock().unwrap();
+    let cache = guard.as_ref()?;
+    if cache.fingerprint != fingerprint {
+        return None;
+    }
+    if !allow_stale && cache.fetched_at.elapsed() >= MODEL_LIST_TTL {
+        return None;
+    }
+    Some(cache.models.clone())
+}
+
+async fn fetch_and_cache_model_ids(config: &AccioConfig) -> Vec<String> {
+    let reset_generation = crate::reset::current_generation();
+    let fingerprint = model_source_fingerprint(&config.base_url, &config.api_key);
+    if config.api_key.trim().is_empty() || config.base_url.trim().is_empty() {
+        return Vec::new();
+    }
+
+    match crate::model_fetch::fetch_models(&config.base_url, &config.api_key).await {
+        Ok(models) => {
+            let ids: Vec<String> = models
+                .into_iter()
+                .map(|m| m.id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .collect();
+            // 安全写盘：重新从磁盘加载当前最新的配置，防止覆盖网络请求期间用户的新修改。
+            // 配置锁与文件 I/O 都是阻塞操作，放到阻塞线程池中执行。
+            let cache_ids = ids.clone();
+            let written = tokio::task::spawn_blocking(move || {
+                crate::reset::with_config_write_at_generation(reset_generation, || {
+                    remember_model_list(fingerprint.clone(), cache_ids.clone());
+                    let mut latest = load_accio_config();
+                    let latest_fp = model_source_fingerprint(&latest.base_url, &latest.api_key);
+                    if latest_fp == fingerprint {
+                        if latest.cached_models != cache_ids
+                            || latest.cached_models_fingerprint != fingerprint
+                        {
+                            latest.cached_models = cache_ids;
+                            latest.cached_models_fingerprint = fingerprint;
+                            if let Ok(path) = crate::accio::get_accio_config_path() {
+                                if let Err(e) =
+                                    crate::accio::config::save_accio_config_unlocked(&latest, &path)
+                                {
+                                    log::warn!("回写 Accio 模型缓存失败: {e}");
+                                }
+                            }
+                        }
+                    } else {
+                        log::debug!("用户在拉取模型期间切换了凭据，丢弃向磁盘写回旧 Key 缓存");
+                    }
+                    Ok(())
+                })
+            })
+            .await;
+            match written {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => log::warn!("回写 Accio 模型缓存前配置锁失败: {e}"),
+                Err(e) => log::warn!("回写 Accio 模型缓存任务异常: {e}"),
+            }
+            ids
+        }
+        Err(e) => {
+            log::warn!("按当前 Key 拉取 Accio 可用模型失败，尝试回退缓存: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// 按当前配置的 Base URL + API Key 拉取真实可用模型；支持 SWR (Stale-While-Revalidate)
+async fn load_key_model_ids(config: &AccioConfig) -> Vec<String> {
+    let fingerprint = model_source_fingerprint(&config.base_url, &config.api_key);
+
+    // 1. 命中有效内存缓存
+    if let Some(fresh) = cached_model_list(&fingerprint, false) {
+        return fresh;
+    }
+
+    // 2. 检查是否有陈旧内存缓存或匹配的磁盘缓存
+    let disk_models: Option<Vec<String>> =
+        if config.cached_models_fingerprint == fingerprint && !config.cached_models.is_empty() {
+            Some(
+                config
+                    .cached_models
+                    .iter()
+                    .map(|id| id.trim().to_string())
+                    .filter(|id| !id.is_empty())
+                    .collect(),
+            )
+        } else {
+            None
+        };
+
+    if let Some(cached) = cached_model_list(&fingerprint, true).or(disk_models) {
+        // 先用已有模型预热内存并立即返回，后台触发异步刷新避免阻塞
+        remember_model_list(fingerprint.clone(), cached.clone());
+        tokio::spawn(async {
+            refresh_model_list_cache().await;
+        });
+        return cached;
+    }
+
+    // 3. 无任何缓存（首次拉取），同步拉取一次
+    let fetched = fetch_and_cache_model_ids(config).await;
+    if !fetched.is_empty() {
+        return fetched;
+    }
+
+    // 4. 拉取失败时最后尝试内存陈旧缓存
+    if let Some(stale) = cached_model_list(&fingerprint, true) {
+        return stale;
+    }
+
+    Vec::new()
+}
 
 /// 判断当前 Bridge 是否正在运行 (严格校验协程存活状态，防止僵尸句柄假在线)
 pub fn is_bridge_running() -> bool {
@@ -68,10 +331,7 @@ pub fn get_bridge_port() -> Option<u16> {
 }
 
 /// 规整并去除 Base URL 结尾的斜杠与重复 /v1，避免生成 /v1/v1/... 路径
-pub fn clean_base_url(url: &str) -> &str {
-    let trimmed = url.trim().trim_end_matches('/');
-    trimmed.strip_suffix("/v1").unwrap_or(trimmed)
-}
+pub use crate::accio::config::clean_base_url;
 
 /// 尝试直接异步绑定空闲端口并返回已成功绑定的 TcpListener 和端口号
 /// 避免先 bind 再 drop 造成的 Windows TIME_WAIT 10048 端口冲突
@@ -79,7 +339,13 @@ pub async fn bind_listener(start_port: u16) -> Result<(TcpListener, u16), String
     // 1. 优先尝试首选端口，带有平滑重试以允许刚停机的 socket 彻底释放
     for retry in 0..6 {
         match TcpListener::bind(("127.0.0.1", start_port)).await {
-            Ok(listener) => return Ok((listener, start_port)),
+            Ok(listener) => {
+                let actual_port = listener
+                    .local_addr()
+                    .map_err(|e| format!("无法获取 Accio Bridge 实际端口: {e}"))?
+                    .port();
+                return Ok((listener, actual_port));
+            }
             Err(e) => {
                 log::debug!(
                     "尝试绑定端口 {} 遇到 (重试 {}/6): {}",
@@ -96,7 +362,9 @@ pub async fn bind_listener(start_port: u16) -> Result<(TcpListener, u16), String
 
     // 2. 首选端口无法获取，递增避让扫描可用端口
     for offset in 1..=20 {
-        let port = start_port.saturating_add(offset);
+        let Some(port) = start_port.checked_add(offset) else {
+            break;
+        };
         if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
             log::info!("首选端口 {} 被占用，已避让至可用端口 {}", start_port, port);
             return Ok((listener, port));
@@ -110,8 +378,336 @@ pub async fn bind_listener(start_port: u16) -> Result<(TcpListener, u16), String
     ))
 }
 
+/// 严格判断请求 Origin 是否属于受信任的本地/内嵌环境，防止公网网页跨站 (CSRF) 盗刷用户额度与资金
+pub fn is_trusted_bridge_origin(origin: &str) -> bool {
+    let lower = origin.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+
+    if lower.starts_with("tauri://")
+        || lower.starts_with("vscode-webview://")
+        || lower.starts_with("file://")
+        || lower.starts_with("app://")
+    {
+        return true;
+    }
+
+    if let Ok(url) = reqwest::Url::parse(&lower) {
+        if let Some(host) = url.host_str() {
+            if host == "127.0.0.1" || host == "localhost" || host == "tauri.localhost" {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// 严格判断请求 Host 是否属于受信任的本地主机地址，彻底封堵公网利用 DNS Rebinding (重绑定) 盗刷本地网关与额度
+pub fn is_trusted_bridge_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+
+    // 剔除端口部分 (支持 127.0.0.1:8787、localhost:8787、[::1]:8787 等格式)
+    let hostname = if lower.starts_with('[') {
+        if let Some(end_bracket) = lower.find(']') {
+            &lower[1..end_bracket]
+        } else {
+            lower.as_str()
+        }
+    } else if let Some(colon_pos) = lower.rfind(':') {
+        &lower[..colon_pos]
+    } else {
+        lower.as_str()
+    };
+
+    hostname == "127.0.0.1"
+        || hostname == "localhost"
+        || hostname == "tauri.localhost"
+        || hostname == "::1"
+}
+
+/// 滑动窗口流控器，防止恶意死循环或外部脚本高频盗刷用户余额与 API 额度
+pub struct SlidingWindowRateLimiter {
+    window_duration: Duration,
+    max_requests: usize,
+    timestamps: Vec<Instant>,
+}
+
+impl SlidingWindowRateLimiter {
+    pub fn new(window_duration: Duration, max_requests: usize) -> Self {
+        Self {
+            window_duration,
+            max_requests,
+            timestamps: Vec::new(),
+        }
+    }
+
+    pub fn check_and_record(&mut self) -> bool {
+        let now = Instant::now();
+        self.timestamps.retain(|&t| {
+            now.checked_duration_since(t)
+                .map(|d| d < self.window_duration)
+                .unwrap_or(false)
+        });
+        if self.timestamps.len() >= self.max_requests {
+            false
+        } else {
+            self.timestamps.push(now);
+            true
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn reset(&mut self) {
+        self.timestamps.clear();
+    }
+}
+
+static BRIDGE_LLM_RATE_LIMITER: Mutex<Option<SlidingWindowRateLimiter>> = Mutex::new(None);
+static BRIDGE_IMAGE_RATE_LIMITER: Mutex<Option<SlidingWindowRateLimiter>> = Mutex::new(None);
+
+pub fn check_llm_rate_limit() -> bool {
+    let mut guard = BRIDGE_LLM_RATE_LIMITER.lock().unwrap();
+    let limiter = guard.get_or_insert_with(|| {
+        // 允许 60 秒内最多 120 次请求（平均 2次/秒，足够 Agent 链式推理，但彻底锁死恶意脚本死循环）
+        SlidingWindowRateLimiter::new(Duration::from_secs(60), 120)
+    });
+    limiter.check_and_record()
+}
+
+pub fn check_image_rate_limit() -> bool {
+    let mut guard = BRIDGE_IMAGE_RATE_LIMITER.lock().unwrap();
+    let limiter = guard.get_or_insert_with(|| {
+        // 生图成本极其高昂（DALL-E 3 约 0.3~0.6 元/张），限制 60 秒内最多 6 次请求
+        SlidingWindowRateLimiter::new(Duration::from_secs(60), 6)
+    });
+    limiter.check_and_record()
+}
+
+pub fn is_monetized_bridge_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.starts_with("/api/adk/llm")
+        || lower.starts_with("/api/adk/embedding")
+        || lower.starts_with("/api/tool/rlab/call")
+        || lower.starts_with("/api/mcp/proxy")
+}
+
+fn validate_upstream_destination(config: &AccioConfig) -> Result<(), String> {
+    crate::credential_policy::validate_key_destination(
+        &config.api_key,
+        &config.base_url,
+        &crate::credential_policy::default_managed_origins(),
+        crate::credential_policy::loopback_http_allowed(),
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+fn instance_auth_error(message: &str) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({
+            "error_code": 401,
+            "error_message": message
+        })),
+    )
+        .into_response()
+}
+
+/// 将请求 URI 的路径替换为 `new_path`，保留查询串与 scheme/authority
+fn rewrite_request_path(request: &mut Request, new_path: &str) -> Result<(), String> {
+    let uri = request.uri().clone();
+    let path_and_query = match uri.query() {
+        Some(query) => format!("{new_path}?{query}"),
+        None => new_path.to_string(),
+    };
+    let mut parts = uri.into_parts();
+    parts.path_and_query = Some(
+        path_and_query
+            .parse()
+            .map_err(|e| format!("无效的请求路径: {e}"))?,
+    );
+    *request.uri_mut() =
+        axum::http::Uri::from_parts(parts).map_err(|e| format!("无效的请求 URI: {e}"))?;
+    Ok(())
+}
+
+/// 实例鉴权、Anti-CSRF、Anti-DNS-Rebinding 及流控防盗刷中间件：
+/// 0. 校验 `/i/<token>` 路径凭据（或请求头凭据），通过后剥离前缀；
+/// 1. 严格拦截非受信 Host 请求，抵御 DNS Rebinding 攻击；
+/// 2. 拦截所有带有非受信 Origin 或跨站探测 (Sec-Fetch-Site: cross-site) 的请求；
+/// 3. 对消耗 token/额度的收费端点进行高频死循环拦截与限流保护。
+///
+/// 必须包裹在路由之外运行（见 `build_bridge_app`），否则剥离前缀后的路径不会参与路由匹配。
+async fn bridge_anti_csrf_middleware(
+    mut request: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let token = current_instance_token().unwrap_or_default();
+    let raw_path = request.uri().path().to_string();
+
+    // 0. 实例鉴权：优先识别 Accio 使用的 `/i/<token>` 路径凭据，其次兼容请求头凭据
+    let path = if let Some((candidate, tail)) = crate::instance_auth::split_instance_path(&raw_path)
+    {
+        if !crate::instance_auth::token_eq(candidate, &token) {
+            log::warn!(
+                "【实例鉴权】路径凭据与当前实例不匹配，已拒绝: {} (Accio 可能沿用了旧实例凭据，请通过 AI Helper 重启 Accio)",
+                tail
+            );
+            return instance_auth_error(
+                "【安全拦截】本地实例凭据无效或已过期，请通过 AI Helper 重新启动 Accio Work",
+            );
+        }
+        let tail = tail.to_string();
+        if let Err(error) = rewrite_request_path(&mut request, &tail) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error_code": 400, "error_message": error})),
+            )
+                .into_response();
+        }
+        tail
+    } else {
+        if crate::instance_auth::requires_instance_auth(&raw_path)
+            && !crate::instance_auth::header_matches_instance(request.headers(), &token)
+        {
+            log::warn!("【实例鉴权】拒绝未持有当前实例凭据的敏感调用: {}", raw_path);
+            return instance_auth_error(
+                "【安全拦截】缺少有效的本地实例凭据，已拒绝访问计费或敏感路由",
+            );
+        }
+        raw_path
+    };
+
+    // 1. 严格检查 Host 头部 (防范 DNS Rebinding 跨站盗刷)
+    if let Some(host_val) = request.headers().get(header::HOST) {
+        if let Ok(host_str) = host_val.to_str() {
+            if !is_trusted_bridge_host(host_str) {
+                log::warn!(
+                    "【安全拦截】拦截来自非受信 Host 的调用 (疑遭遇 DNS Rebinding 盗刷攻击, Host: {})",
+                    host_str
+                );
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error_code": 403,
+                        "error_message": "【安全拦截】非受信 Host 请求，已拦截疑似 DNS Rebinding 跨站盗刷"
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    // 2. 检查 Origin 头
+    if let Some(origin_val) = request.headers().get(header::ORIGIN) {
+        if let Ok(origin_str) = origin_val.to_str() {
+            if !is_trusted_bridge_origin(origin_str) {
+                log::warn!(
+                    "【CSRF 安全拦截】拒绝来自非受信任外部 Web 站点的盗刷调用 (Origin: {})",
+                    origin_str
+                );
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error_code": 403,
+                        "error_message": "【安全拦截】禁止从非受信任的公网网页调用本地 AI Helper Bridge 网关，防止账户额度遭 CSRF 盗刷"
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    // 2. 检查 Sec-Fetch-Site 头
+    if let Some(sec_fetch) = request.headers().get("sec-fetch-site") {
+        if sec_fetch == "cross-site" {
+            let is_trusted = request
+                .headers()
+                .get(header::ORIGIN)
+                .and_then(|v| v.to_str().ok())
+                .map(is_trusted_bridge_origin)
+                .unwrap_or(false);
+
+            if !is_trusted {
+                log::warn!("【CSRF 安全拦截】拦截浏览器 cross-site 探测或恶意调用");
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error_code": 403,
+                        "error_message": "【安全拦截】禁止跨站 (cross-site) 访问本地 AI Helper Bridge"
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    // 3. 对扣费/高频消费端点执行速率限制保护 (防死循环掏空用户额度)
+    if is_monetized_bridge_path(&path) && !check_llm_rate_limit() {
+        log::warn!(
+            "【流控安全拦截】本地 Bridge 针对收费端点 {} 的请求超出限流阈值 (120次/分钟)，已拦截以防止账户额度耗尽",
+            path
+        );
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "error_code": 429,
+                "error_message": "【安全拦截】请求频率过高已触发本地 AI Helper Bridge 流控保护 (120次/分钟)，自动拦截以防止账户额度遭死循环消耗殆尽。请稍候重试。"
+            })),
+        )
+            .into_response();
+    }
+
+    if !token.is_empty() {
+        crate::instance_auth::strip_instance_headers(request.headers_mut(), &token);
+    }
+    next.run(request).await
+}
+
+/// 组装 Bridge 服务：业务路由作为内层 fallback service，安全中间件包在路由之外，
+/// 保证 `/i/<token>` 前缀在路由匹配前完成校验与剥离；CORS 位于最外层以正确响应预检请求。
+fn build_bridge_app(routes: Router) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(tower_http::cors::AllowOrigin::predicate(
+            |origin: &axum::http::HeaderValue, _| {
+                if let Ok(s) = origin.to_str() {
+                    is_trusted_bridge_origin(s)
+                } else {
+                    false
+                }
+            },
+        ))
+        .allow_methods(tower_http::cors::Any)
+        .allow_headers(tower_http::cors::Any);
+
+    Router::new()
+        .fallback_service(routes)
+        .layer(axum::middleware::from_fn(bridge_anti_csrf_middleware))
+        .layer(cors)
+}
+
 /// 启动 Accio Local Bridge 中继服务器
-pub async fn start_bridge(preferred_port: Option<u16>) -> Result<u16, String> {
+///
+/// `generation` 由属于某次配置任务的调用方传入：持有启动锁期间校验它，
+/// 使重置开始后（或已完成后）才恢复执行的过期任务无法再拉起 Bridge。
+pub async fn start_bridge(
+    preferred_port: Option<u16>,
+    generation: Option<u64>,
+) -> Result<u16, String> {
+    let _start_guard = START_BRIDGE.lock().await;
+    if crate::reset::is_resetting() {
+        return Err("客户端配置正在清除，暂不能启动 Accio Bridge".into());
+    }
+    if let Some(generation) = generation {
+        crate::reset::ensure_generation(generation).map_err(|error| error.to_string())?;
+    }
+
     {
         let mut guard = RUNNING_BRIDGE.lock().unwrap();
         if let Some(ref handle) = *guard {
@@ -139,12 +735,30 @@ pub async fn start_bridge(preferred_port: Option<u16>) -> Result<u16, String> {
     let config = load_accio_config();
     let base_port = preferred_port.unwrap_or(config.bridge_port);
     let (listener, target_port) = bind_listener(base_port).await?;
+    ensure_instance_token();
+    let image_cap = std::env::var("AI_HELPER_IMAGE_BUDGET_UNITS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if let Err(error) = crate::paid_request::reset_image_budget(image_cap) {
+        crate::paid_request::disable_image_budget();
+        log::error!("生图预算不可用，已关闭生图通道；文本与嵌入服务继续启动: {error}");
+    }
 
     // 若发现端口发生了递增避让，回写配置
     if target_port != config.bridge_port {
         let mut updated = config.clone();
         updated.bridge_port = target_port;
-        let _ = save_accio_config(&updated);
+        match generation {
+            // 过期任务不能回写端口，也不应继续拉起 Bridge。
+            Some(generation) => {
+                crate::accio::config::save_accio_config_at_generation(&updated, generation)
+                    .map_err(|e| format!("Accio Bridge 已切换端口，但写回配置失败: {e}"))?;
+            }
+            None => {
+                let _ = save_accio_config(&updated);
+            }
+        }
         log::info!(
             "Accio Bridge 端口已自适应切换: {} -> {}",
             config.bridge_port,
@@ -152,13 +766,13 @@ pub async fn start_bridge(preferred_port: Option<u16>) -> Result<u16, String> {
         );
     }
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    let client = Client::builder()
         .timeout(Duration::from_secs(180))
+        .redirect(crate::credential_policy::credentialed_redirect_policy())
         .build()
         .map_err(|e| format!("构建 HTTP 客户端失败: {}", e))?;
 
-    let app = Router::new()
+    let routes = Router::new()
         .route("/health", get(handle_health))
         .route("/api/llm/config/v2", any(custom_model_list))
         .route("/api/tool/rlab/call", post(handle_tool_rlab_call))
@@ -168,8 +782,8 @@ pub async fn start_bridge(preferred_port: Option<u16>) -> Result<u16, String> {
         .route("/api/mcp/proxy", any(handle_mcp_proxy))
         .route("/api/mcp/proxy/*path", any(handle_mcp_proxy))
         .fallback(any(proxy_official))
-        .layer(CorsLayer::permissive())
         .with_state(client);
+    let app = build_bridge_app(routes);
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
@@ -202,23 +816,48 @@ pub async fn start_bridge(preferred_port: Option<u16>) -> Result<u16, String> {
         });
     }
 
-    super::model_cache::prewarm(load_accio_config());
     Ok(target_port)
 }
 
 /// 停止 Accio Local Bridge 服务
 pub async fn stop_bridge() -> Result<(), String> {
+    stop_bridge_inner().await
+}
+
+pub async fn stop_bridge_for_reset() -> Result<(), String> {
+    let _start_guard = START_BRIDGE.lock().await;
+    stop_bridge_inner().await?;
+    if let Ok(mut token) = INSTANCE_TOKEN.lock() {
+        *token = None;
+    }
+    Ok(())
+}
+
+async fn stop_bridge_inner() -> Result<(), String> {
     let handle_opt = {
         let mut guard = RUNNING_BRIDGE.lock().unwrap();
         guard.take()
     };
     if let Some(handle) = handle_opt {
-        let _ = handle.shutdown_tx.send(());
-        let _ = tokio::time::timeout(Duration::from_millis(1500), handle.join_handle).await;
+        let BridgeHandle {
+            port,
+            shutdown_tx,
+            mut join_handle,
+        } = handle;
+        let _ = shutdown_tx.send(());
+        if tokio::time::timeout(Duration::from_millis(1500), &mut join_handle)
+            .await
+            .is_err()
+        {
+            log::warn!("Accio Bridge 未在超时内退出，正在中止自有后台任务");
+            join_handle.abort();
+            let _ = join_handle.await;
+        }
         // 给予底层系统短暂缓冲以释放套接字
         tokio::time::sleep(Duration::from_millis(150)).await;
-        log::info!("已安全停止并释放 Accio Bridge 端口 {}", handle.port);
+        log::info!("已安全停止并释放 Accio Bridge 端口 {}", port);
     }
+    // 实例凭据保留至 AI Helper 退出：Bridge 停止后不再监听，凭据本身不构成可用入口
     Ok(())
 }
 
@@ -228,127 +867,28 @@ async fn handle_health() -> Json<Value> {
     Json(json!({
         "ok": true,
         "model": config.model,
-        "provider": "ai-helper"
+        "provider": "bob-api"
     }))
 }
 
-/// GET /api/llm/config/v2: 注入模型列表，使 Accio Work 下拉框识别并选中当前配置的模型及 www.uocode.com 丰富模型
+/// GET /api/llm/config/v2: 按当前 Key 动态注入该凭据真实可用的模型列表
 async fn custom_model_list() -> Json<Value> {
     let config = load_accio_config();
-    let mut models = super::model_cache::models(&config).await;
-    let current = load_accio_config();
-    if clean_base_url(&current.base_url) != clean_base_url(&config.base_url)
-        || current.api_key.trim() != config.api_key.trim()
-    {
-        // The key may have changed while discovery was in flight.
-        models.clear();
+    let mut ids = load_key_model_ids(&config).await;
+    // 容灾保底：当上游无法拉取可用模型（如未实现 /v1/models 或网络离线），保底注入当前配置模型，防止客户端下拉框彻底空白
+    if ids.is_empty() && !config.model.trim().is_empty() {
+        ids.push(config.model.trim().to_string());
     }
-    model_list_response(&current, models)
+    Json(build_provider_payload_with_source(
+        &config.model,
+        &ids,
+        Some(&config.base_url),
+    ))
 }
 
-fn model_list_response(config: &AccioConfig, mut models: Vec<String>) -> Json<Value> {
-    if let Some(index) = models.iter().position(|model| model == config.model.trim()) {
-        let selected = models.remove(index);
-        models.insert(0, selected);
-    }
-    let model_list: Vec<Value> = models
-        .iter()
-        .map(|model| {
-            json!({
-                "modelCode": model,
-                "modelName": model,
-                "modelDisplayName": model,
-                "modelDesc": format!("{} via {}", model, env!("AI_HELPER_BRAND_SITE_URL")),
-                "visible": true,
-                "isDefault": model == config.model.trim(),
-                "freeUse": true,
-                "multimodal": true,
-                "contextWindow": get_model_context_window(model),
-                "reasoningEfforts": ["low", "medium", "high"],
-                "defaultReasoningEffort": "medium"
-            })
-        })
-        .collect();
-    Json(json!([{
-        "provider": "ai-helper",
-        "providerDisplayName": env!("AI_HELPER_BRAND_NAME"),
-        "modelList": model_list
-    }]))
-}
-
-/// 根据模型名称返回对应的上下文窗口大小
+/// 根据模型名称返回对应的上下文窗口大小（与其他客户端共用 `model_limits`）
 fn get_model_context_window(model: &str) -> u64 {
-    let lower = model.to_lowercase();
-
-    // Claude 系列
-    if lower.contains("claude-3-7") || lower.contains("claude-3.7") {
-        return 200000;
-    }
-    if lower.contains("claude-3-5") || lower.contains("claude-3.5") {
-        return 200000;
-    }
-    if lower.contains("claude-3") {
-        return 200000;
-    }
-    if lower.contains("claude-2") {
-        return 100000;
-    }
-
-    // GPT 系列 - 更具体的型号优先
-    if lower.contains("gpt-4.1-mini") {
-        return 128000;
-    }
-    if lower.contains("gpt-4.1") {
-        // GPT-4.1 官方上下文窗口: 1,047,576 tokens
-        return 1047576;
-    }
-    if lower.contains("gpt-4.5") || lower.contains("gpt-4-turbo") || lower.contains("gpt-4o") {
-        return 128000;
-    }
-    if lower.contains("gpt-4") {
-        return 8192;
-    }
-    if lower.contains("gpt-3.5") || lower.contains("gpt-35") {
-        return 16385;
-    }
-
-    // o 系列
-    if lower.starts_with("o1") || lower.starts_with("o3") || lower.starts_with("o4") {
-        return 200000;
-    }
-
-    // DeepSeek 系列
-    if lower.contains("deepseek-chat") {
-        return 64000;
-    }
-    if lower.contains("deepseek-reasoner") || lower.contains("deepseek-r1") {
-        return 64000;
-    }
-    if lower.contains("deepseek-coder") {
-        return 16000;
-    }
-
-    // Qwen 系列 - 更具体的型号优先
-    if lower.contains("qwen-2.5-max") || lower.contains("qwen2.5-max") {
-        return 128000;
-    }
-    if lower.contains("qwen-max") || lower.contains("qwen-plus") {
-        return 32000;
-    }
-    if lower.contains("qwen-2.5") || lower.contains("qwen2.5") {
-        return 128000;
-    }
-
-    // Gemini 系列
-    if lower.contains("gemini-2") || lower.contains("gemini-1.5") {
-        return 1000000;
-    }
-    if lower.contains("gemini-1.0") || lower.contains("gemini-pro") {
-        return 32000;
-    }
-
-    // 默认值
-    128000
+    u64::from(crate::model_limits::limits_for(model).context)
 }
 
 /// POST /api/tool/rlab/call: 处理 Accio 内部的自动模型路由请求 (model_routing)
@@ -381,11 +921,17 @@ async fn handle_tool_rlab_call(
     headers.remove(header::CONTENT_ENCODING);
     headers.remove(header::CONTENT_LENGTH);
 
-    // 修复：不再强制覆盖 model_routing，允许 Accio Work 的模型选择生效
-    // model_routing 请求原样透传，让 Accio 决策正常流转
-    log::debug!("转发 /api/tool/rlab/call 请求至官方网关");
+    let config = load_accio_config();
+    if config.prevent_official_leak {
+        log::info!("【防泄漏生效】已开启 prevent_official_leak，对 /api/tool/rlab/call 返回本地合规响应，避免泄漏至官方网关");
+        return (
+            StatusCode::OK,
+            Json(json!({"code": 200, "data": {}, "message": "success (prevent_official_leak active)"})),
+        )
+            .into_response();
+    }
 
-    // 所有请求（包括 model_routing）原样透明转发至阿里官方网关
+    log::debug!("转发 /api/tool/rlab/call 请求至官方网关");
     forward_to_official(&client, parts.method, headers, "/api/tool/rlab/call", bytes).await
 }
 
@@ -413,6 +959,13 @@ async fn handle_embedding(State(client): State<Client>, request: Request) -> Res
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({"error": {"message": "API 密钥未配置，请先在 AI-Helper 中填写 API Key"}})),
+        )
+            .into_response();
+    }
+    if let Err(error) = validate_upstream_destination(&config) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": {"message": error}})),
         )
             .into_response();
     }
@@ -449,9 +1002,6 @@ async fn handle_embedding(State(client): State<Client>, request: Request) -> Res
             Json(json!({"error": {"message": "输入文本数组不能为空"}})),
         )
             .into_response();
-    }
-    if let Err(error) = crate::external_api::require_saved(&config.base_url, &config.api_key).await {
-        return (StatusCode::BAD_REQUEST, error).into_response();
     }
     let root = clean_base_url(&config.base_url);
     let endpoint = format!("{root}/v1/embeddings");
@@ -655,25 +1205,15 @@ async fn handle_llm(State(client): State<Client>, request: Request) -> Response 
                 err_msg
             );
 
-            if config_clone.fallback_official {
-                log::warn!("已开启官方网关回退，正在将请求透传至阿里官方网关...");
-                let _ = tx
-                    .send(Ok(Bytes::from(": ai-helper fallback to official\n\n")))
-                    .await;
-                let fallback_res = proxy_official_stream(
-                    &client_clone,
-                    &config_clone,
-                    method_clone,
-                    headers_clone,
-                    &path_clone,
-                    bytes_for_fallback,
-                    tx.clone(),
-                )
-                .await;
-                if let Err(proxy_err) = fallback_res {
+            let paid_state = crate::paid_request::PaidAttemptState::DispatchedUnknown;
+            if config_clone.fallback_official
+                && crate::paid_request::may_fallback_to_other_provider(paid_state, status_code_opt)
+            {
+                if config_clone.prevent_official_leak {
+                    log::warn!("【防泄漏拦截】已开启 prevent_official_leak，阻止 LLM 失败后回退至阿里官方网关");
                     let full_err_msg = format!(
-                        "上游自定义模型报错: {}; 官方网关回退失败: {}",
-                        err_msg, proxy_err
+                        "上游自定义模型报错: {}; (已开启防官方泄露，禁止回退官方网关)",
+                        err_msg
                     );
                     let err_frame = json!({
                         "errorCode": error_code,
@@ -687,6 +1227,39 @@ async fn handle_llm(State(client): State<Client>, request: Request) -> Response 
                         "partial": false
                     });
                     let _ = tx.send(Ok(Bytes::from(format_accio_sse(&err_frame)))).await;
+                } else {
+                    log::warn!("已开启官方网关回退，正在将请求透传至阿里官方网关...");
+                    let _ = tx
+                        .send(Ok(Bytes::from(": ai-helper fallback to official\n\n")))
+                        .await;
+                    let fallback_res = proxy_official_stream(
+                        &client_clone,
+                        &config_clone,
+                        method_clone,
+                        headers_clone,
+                        &path_clone,
+                        bytes_for_fallback,
+                        tx.clone(),
+                    )
+                    .await;
+                    if let Err(proxy_err) = fallback_res {
+                        let full_err_msg = format!(
+                            "上游自定义模型报错: {}; 官方网关回退失败: {}",
+                            err_msg, proxy_err
+                        );
+                        let err_frame = json!({
+                            "errorCode": error_code,
+                            "errorMessage": &full_err_msg,
+                            "content": {
+                                "role": "model",
+                                "parts": [{ "text": format!("⚠️ 请求失败: {}", full_err_msg) }]
+                            },
+                            "finishReason": "ERROR",
+                            "turnComplete": true,
+                            "partial": false
+                        });
+                        let _ = tx.send(Ok(Bytes::from(format_accio_sse(&err_frame)))).await;
+                    }
                 }
             } else {
                 let err_frame = json!({
@@ -723,10 +1296,6 @@ async fn handle_llm(State(client): State<Client>, request: Request) -> Response 
     response.headers_mut().insert(
         header::HeaderName::from_static("x-accel-buffering"),
         header::HeaderValue::from_static("no"),
-    );
-    response.headers_mut().insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        header::HeaderValue::from_static("*"),
     );
     response
 }
@@ -1022,6 +1591,7 @@ fn chat_to_responses_body(chat_body: &Value) -> Value {
         || model.starts_with("o3")
         || model.starts_with("o4")
         || model.starts_with("gpt-5")
+        || model.starts_with("gpt-6")
         || model.contains("reasoning")
         || model.contains("reasoner");
 
@@ -1314,10 +1884,12 @@ async fn execute_single_llm_call(
             let mut body = chat_body.clone();
             body["stream"] = json!(false);
 
-            // 如果原始模型是推理模型（o1/o3 系列），转换参数以兼容 Chat Completions
+            // 如果原始模型是推理模型（o1/o3/o4/gpt-5/gpt-6 系列），转换参数以兼容 Chat Completions
             if actual_model.starts_with("o1")
                 || actual_model.starts_with("o3")
                 || actual_model.starts_with("o4")
+                || actual_model.starts_with("gpt-5")
+                || actual_model.starts_with("gpt-6")
             {
                 // max_tokens → max_completion_tokens
                 if let Some(max_tokens) = body.get("max_tokens").cloned() {
@@ -1589,15 +2161,13 @@ async fn call_upstream_llm(
     config: &AccioConfig,
     input: Value,
 ) -> Result<Value, (Option<u16>, String)> {
-    crate::external_api::require_saved(&config.base_url, &config.api_key)
-        .await
-        .map_err(|error| (None, error))?;
     if config.api_key.trim().is_empty() {
         return Err((
             None,
             "API 密钥未配置，请先在 AI-Helper 中填写 API Key".to_string(),
         ));
     }
+    validate_upstream_destination(config).map_err(|e| (None, e))?;
 
     let root = clean_base_url(&config.base_url);
 
@@ -1662,15 +2232,10 @@ async fn call_upstream_llm(
         Err((status_opt, err_msg)) => {
             // 智能降级逻辑：检测是否需要从主端点降级到 Chat Completions
             let should_fallback = match primary_endpoint {
-                // Messages API → Chat Completions 降级条件
+                // Messages API → Chat Completions 降级条件：仅限明确未受理的 404 或 501，严禁对 500 或已受理错误自动重试
                 ApiEndpoint::Messages => {
-                    let err_lower = err_msg.to_lowercase();
                     status_opt == Some(StatusCode::NOT_FOUND)
                         || status_opt == Some(StatusCode::NOT_IMPLEMENTED)
-                        || (status_opt == Some(StatusCode::INTERNAL_SERVER_ERROR)
-                            && (err_lower.contains("not implemented")
-                                || err_lower.contains("convert_request_failed")
-                                || err_lower.contains("endpoint not found")))
                 }
                 // Responses API → Chat Completions 降级条件 (仅限明确不支持的情况)
                 ApiEndpoint::Responses => {
@@ -1754,16 +2319,67 @@ async fn call_upstream_llm(
     Ok(payload)
 }
 
+async fn download_generated_image(img_url: &str) -> Result<Vec<u8>, String> {
+    let parsed = crate::image_fetch::validate_image_url(img_url).map_err(|e| e.to_string())?;
+    let resolved_ip =
+        crate::image_fetch::resolve_public_host(&parsed).map_err(|e| e.to_string())?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "图片地址缺少主机名".to_string())?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        // Bind the checked DNS answer to the actual connection. Re-resolving
+        // the hostname after the preflight would leave a DNS-rebinding window.
+        .resolve(host, std::net::SocketAddr::new(resolved_ip, port))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(parsed)
+        .send()
+        .await
+        .map_err(|e| format!("取图请求失败: {e}"))?;
+    if let Some(peer) = resp.remote_addr() {
+        if crate::image_fetch::is_blocked_ip(peer.ip()) {
+            return Err(crate::image_fetch::ImageFetchError::BlockedAddress.to_string());
+        }
+    }
+    if !resp.status().is_success() {
+        return Err(format!("取图 HTTP {}", resp.status()));
+    }
+    let mut collected = Vec::new();
+    let mut stream = resp.bytes_stream();
+    use futures_util::StreamExt;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("取图传输中断: {e}"))?;
+        collected.extend_from_slice(&chunk);
+        crate::image_fetch::enforce_image_size(collected.len()).map_err(|e| e.to_string())?;
+    }
+    crate::image_fetch::detect_image_mime(&collected)
+        .ok_or_else(|| crate::image_fetch::ImageFetchError::NotImage.to_string())?;
+    Ok(collected)
+}
+
 /// 处理 Accio Work 的生图请求 (responseModalities: ["IMAGE"])
 async fn call_custom_image(
     client: &Client,
     config: &AccioConfig,
     input: Value,
 ) -> Result<Value, String> {
-    crate::external_api::require_saved(&config.base_url, &config.api_key).await?;
+    if !check_image_rate_limit() {
+        log::warn!("【生图流控安全拦截】短时间内生图请求过于频繁 (超出 6次/分钟 限制)，已主动拦截以防资金耗损");
+        return Err("【生图流控拦截】1 分钟内生图请求已达到 6 次安全上限。生图接口单价较高，为防止账户额度遭异常耗尽已自动限流，请稍后再试。".to_string());
+    }
     if config.api_key.trim().is_empty() {
         return Err("API 密钥未配置，请先在 AI-Helper 中填写 API Key".to_string());
     }
+    validate_upstream_destination(config)?;
+    if config.image_model.trim().is_empty() {
+        return Err("未配置受管生图模型或预算，已禁用生图以免静默使用昂贵默认模型".to_string());
+    }
+    crate::paid_request::reserve_image_unit()?;
     let root = clean_base_url(&config.base_url);
     let endpoint = format!("{root}/v1/images/generations");
 
@@ -1806,7 +2422,7 @@ async fn call_custom_image(
         _ => "1024x1024",
     };
 
-    let image_model = "dall-e-3";
+    let image_model = config.image_model.trim();
 
     log::info!(
         "Accio 生图转译：目标端点 {} (模型: {}, 尺寸: {}, prompt: {} 字符)",
@@ -1824,20 +2440,46 @@ async fn call_custom_image(
         "response_format": "b64_json"
     });
 
-    let resp = client
+    let resp = match client
         .post(&endpoint)
         .bearer_auth(&config.api_key)
         .json(&req_payload)
         .timeout(Duration::from_secs(120))
         .send()
         .await
-        .map_err(|e| format!("请求生图服务失败: {}", e))?;
+    {
+        Ok(resp) => {
+            if resp.status().is_success() {
+                if let Err(error) = crate::paid_request::settle_image_unit() {
+                    log::error!("生图已收到成功响应但预算结算失败，保留未决状态: {error}");
+                }
+            } else {
+                log::warn!(
+                    "生图上游返回 HTTP {}，扣费结果保留未决，不自动释放或重试",
+                    resp.status()
+                );
+            }
+            resp
+        }
+        Err(e) => {
+            return Err(format!("请求生图服务失败: {}", e));
+        }
+    };
 
     let status = resp.status();
-    let body_text = resp
-        .text()
-        .await
-        .map_err(|e| format!("读取生图响应失败: {}", e))?;
+    let mut stream = resp.bytes_stream();
+    let mut collected = Vec::new();
+    const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024; // 10MB 流式读取上限
+    use futures_util::StreamExt;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("读取生图响应流中断: {}", e))?;
+        if collected.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return Err("上游生图响应数据超出 10MB 安全上限".to_string());
+        }
+        collected.extend_from_slice(&chunk);
+    }
+    let body_text =
+        String::from_utf8(collected).map_err(|e| format!("解析生图响应文本失败: {}", e))?;
 
     if !status.is_success() {
         let err_preview = if body_text.chars().count() > 300 {
@@ -1858,15 +2500,30 @@ async fn call_custom_image(
             if let Some(b64) = first.get("b64_json").and_then(Value::as_str) {
                 b64_opt = Some(b64.to_string());
             } else if let Some(img_url) = first.get("url").and_then(Value::as_str) {
-                if let Ok(img_resp) = client
-                    .get(img_url)
-                    .timeout(Duration::from_secs(30))
-                    .send()
-                    .await
-                {
-                    if let Ok(bytes) = img_resp.bytes().await {
+                match download_generated_image(img_url).await {
+                    Ok(bytes) => {
                         use base64::Engine;
                         b64_opt = Some(base64::engine::general_purpose::STANDARD.encode(&bytes));
+                    }
+                    Err(e) => {
+                        log::warn!("取图失败，保留原图 URL，不重新计费生成: {}", e);
+                        // 关键加固：保留已扣费生成的图片 URL 返回给用户，避免无法重取或丢失原图
+                        return Ok(json!({
+                            "content": {
+                                "role": "model",
+                                "parts": [{
+                                    "text": format!("图片已扣费生成成功，但自动下载暂未完成 ({})。您可直接点击以下官方原链查看/保存图片（不重复计费）:\n{}", e, img_url)
+                                }]
+                            },
+                            "turnComplete": true,
+                            "partial": false,
+                            "finishReason": "STOP",
+                            "customMetadata": {
+                                "model_name": image_model,
+                                "bridge": "ai-helper-image",
+                                "original_image_url": img_url
+                            }
+                        }));
                     }
                 }
             }
@@ -1978,11 +2635,6 @@ fn is_end_to_end_response_header(name: &str) -> bool {
         .any(|&h| name.eq_ignore_ascii_case(h))
 }
 
-fn official_url(path:&str)->Result<String,String>{
-    if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') {return Err("invalid_official_path".into());}
-    Ok(format!("https://phoenix-gw.alibaba.com{path}"))
-}
-
 async fn forward_to_official_result(
     client: &Client,
     method: axum::http::Method,
@@ -1990,9 +2642,25 @@ async fn forward_to_official_result(
     path: &str,
     body: Bytes,
 ) -> Result<Response, (StatusCode, String)> {
-    let url=official_url(path).map_err(|e|(StatusCode::BAD_REQUEST,e))?;
+    let config = load_accio_config();
+    if config.prevent_official_leak && !crate::accio::config::is_official_metadata_path(path) {
+        log::warn!(
+            "【防泄漏拦截】已开启 prevent_official_leak，已拦截向阿里官方网关透明转发: {}",
+            path
+        );
+        return Err((
+            StatusCode::FORBIDDEN,
+            format!(
+                "【AI-Helper 安全保护】防官方泄露已开启 (prevent_official_leak=true)，已拦截向阿里官方网关 ({}) 的请求: {}",
+                config.official_gateway, path
+            ),
+        ));
+    }
 
-    let mut req = client.request(method, &url).body(body);
+    let url = crate::accio::config::official_request_url(&config, path)
+        .map_err(|error| (StatusCode::FORBIDDEN, error))?;
+
+    let mut req = client.request(method, url).body(body);
     for (name, val) in &headers {
         if is_end_to_end_request_header(name.as_str()) {
             req = req.header(name, val);
@@ -2020,7 +2688,7 @@ async fn forward_to_official_result(
 
 async fn proxy_official_stream(
     client: &Client,
-    _config: &AccioConfig,
+    config: &AccioConfig,
     method: axum::http::Method,
     headers: HeaderMap,
     path: &str,
@@ -2028,9 +2696,9 @@ async fn proxy_official_stream(
     tx: tokio::sync::mpsc::Sender<Result<Bytes, std::convert::Infallible>>,
 ) -> Result<(), String> {
     use futures_util::StreamExt;
-    let url=official_url(path)?;
+    let url = crate::accio::config::official_request_url(config, path)?;
 
-    let mut req = client.request(method, &url).body(body);
+    let mut req = client.request(method, url).body(body);
     for (name, val) in &headers {
         if is_end_to_end_request_header(name.as_str()) {
             req = req.header(name, val);
@@ -2083,25 +2751,70 @@ mod tests {
     use flate2::{write::GzEncoder, Compression};
     use std::io::Write;
 
-    #[test]
-    fn model_catalog_only_advertises_discovered_ids_and_keeps_accio_response_contract() {
-        let mut config = AccioConfig {
-            model: "unavailable-custom".into(),
-            cached_models: vec!["stale-model".into()],
-            ..Default::default()
+    #[tokio::test]
+    async fn instance_path_prefix_is_verified_and_stripped_before_routing() {
+        let token = ensure_instance_token();
+        let routes = Router::new()
+            .route("/health", get(|| async { "ok" }))
+            .route(
+                "/api/echo",
+                get(|uri: axum::http::Uri| async move { uri.to_string() }),
+            )
+            .fallback(
+                |uri: axum::http::Uri| async move { (StatusCode::NOT_FOUND, uri.to_string()) },
+            );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, build_bridge_app(routes))
+                .await
+                .unwrap();
+        });
+        let base = format!("http://127.0.0.1:{port}");
+        let gateway = accio_gateway_base_url(port).unwrap();
+        assert_eq!(gateway, format!("{base}/i/{token}"));
+        let client = Client::new();
+        let get = |url: String| {
+            let client = client.clone();
+            async move {
+                let response = client.get(url).send().await.unwrap();
+                (response.status(), response.text().await.unwrap())
+            }
         };
-        let Json(body) = model_list_response(&config, vec!["actual-model".into()]);
-        assert_eq!(body[0]["provider"], "ai-helper");
-        assert_eq!(body[0]["modelList"].as_array().unwrap().len(), 1);
-        assert_eq!(body[0]["modelList"][0]["modelCode"], "actual-model");
-        assert_eq!(body[0]["modelList"][0]["isDefault"], false);
-        config.model = "actual-model".into();
-        let Json(body) =
-            model_list_response(&config, vec!["another-model".into(), "actual-model".into()]);
-        assert_eq!(body[0]["modelList"][0]["modelCode"], "actual-model");
-        assert_eq!(body[0]["modelList"][0]["isDefault"], true);
-        let Json(body) = model_list_response(&config, vec![]);
-        assert!(body[0]["modelList"].as_array().unwrap().is_empty());
+
+        // Accio 形式：凭据在路径前缀中，剥离后命中业务路由且保留查询串
+        assert_eq!(
+            get(format!("{gateway}/api/echo?sg_k=1")).await,
+            (StatusCode::OK, "/api/echo?sg_k=1".to_string())
+        );
+        assert_eq!(get(format!("{gateway}/health")).await.0, StatusCode::OK);
+        // 未知路径剥离前缀后进入 fallback，确保凭据不会随路径转发出去
+        assert_eq!(
+            get(format!("{gateway}/api/unknown")).await,
+            (StatusCode::NOT_FOUND, "/api/unknown".to_string())
+        );
+
+        // 无凭据、错误凭据均被拒绝，/health 保持免鉴权
+        assert_eq!(
+            get(format!("{base}/api/echo")).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            get(format!("{base}/i/{}/api/echo", "0".repeat(64))).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(get(format!("{base}/health")).await.0, StatusCode::OK);
+
+        // 兼容请求头凭据
+        let response = client
+            .get(format!("{base}/api/echo"))
+            .header(crate::instance_auth::INSTANCE_HEADER, &token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        server.abort();
     }
 
     #[test]
@@ -2186,29 +2899,89 @@ mod tests {
         );
     }
 
+    fn payload_model_ids(payload: &Value) -> Vec<&str> {
+        payload[0]["modelList"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["modelCode"].as_str().unwrap())
+            .collect()
+    }
+
     #[test]
-    fn official_requests_cannot_retarget_cookies() {
-        assert_eq!(official_url("/api/health?x=1").unwrap(),"https://phoenix-gw.alibaba.com/api/health?x=1");
-        for input in ["//other.example.test/path","https://other.example.test","@other.example.test","/\\other.example.test"]{
-            assert!(official_url(input).is_err());
-        }
+    fn model_list_payload_only_includes_key_available_models() {
+        let payload = build_provider_payload(
+            "gpt-6-sol",
+            &[
+                "gpt-6-sol".to_string(),
+                "gpt-6.1-sol".to_string(),
+                "codex-auto-review".to_string(),
+            ],
+        );
+        let ids = payload_model_ids(&payload);
+        assert_eq!(ids, vec!["gpt-6-sol", "gpt-6.1-sol", "codex-auto-review"]);
+        assert!(!ids.contains(&"gpt-4o"));
+        assert!(!ids.contains(&"claude-3-7-sonnet"));
+        assert!(!ids.contains(&"qwen-2.5-max"));
+        assert!(!ids.contains(&"deepseek-reasoner"));
+        assert_eq!(payload[0]["modelList"][0]["isDefault"], true);
+        assert_eq!(payload[0]["modelList"][1]["isDefault"], false);
+    }
+
+    #[test]
+    fn model_list_payload_does_not_inject_unavailable_selected_model() {
+        let payload = build_provider_payload("secret-model", &["gpt-6-sol".to_string()]);
+        let ids = payload_model_ids(&payload);
+        assert_eq!(ids, vec!["gpt-6-sol"]);
+        assert_eq!(payload[0]["modelList"][0]["isDefault"], false);
+    }
+
+    #[test]
+    fn model_list_payload_is_empty_when_key_has_no_models() {
+        let payload = build_provider_payload("gpt-4o", &[]);
+        assert!(payload[0]["modelList"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn model_source_fingerprint_normalizes_base_url() {
+        let fp1 = model_source_fingerprint("https://api.example.com/", "sk-123");
+        let fp2 = model_source_fingerprint("https://api.example.com/v1", "sk-123");
+        let fp3 = model_source_fingerprint("https://api.example.com/v1/", "sk-123");
+        let fp4 = model_source_fingerprint(" https://api.example.com ", "sk-123 ");
+        assert!(!fp1.contains("sk-123"));
+        assert_eq!(fp1, fp2);
+        assert_eq!(fp2, fp3);
+        assert_eq!(fp3, fp4);
+    }
+
+    #[test]
+    fn build_provider_payload_supports_custom_source_label() {
+        let payload = build_provider_payload_with_source(
+            "deepseek-chat",
+            &["deepseek-chat".to_string()],
+            Some("https://api.deepseek.com/v1/"),
+        );
+        assert_eq!(
+            payload[0]["providerDisplayName"],
+            "AI-Helper (api.deepseek.com)"
+        );
+        assert_eq!(
+            payload[0]["modelList"][0]["modelDesc"],
+            "deepseek-chat via api.deepseek.com"
+        );
     }
 
     #[test]
     fn test_get_model_context_window() {
-        // GPT 系列 - 测试更具体型号优先
-        assert_eq!(get_model_context_window("gpt-4.1"), 1047576); // 官方规格
-        assert_eq!(get_model_context_window("gpt-4.1-mini"), 128000);
-        assert_eq!(get_model_context_window("gpt-4"), 8192); // 不应该匹配 gpt-4.1
-
-        // Qwen 系列 - 测试更具体型号优先
-        assert_eq!(get_model_context_window("qwen-max"), 32000);
-        assert_eq!(get_model_context_window("qwen-2.5-max"), 128000); // 应该先匹配 qwen-2.5-max
-        assert_eq!(get_model_context_window("qwen-2.5"), 128000);
-
-        // Claude 系列
-        assert_eq!(get_model_context_window("claude-3-7-sonnet"), 200000);
-        assert_eq!(get_model_context_window("claude-3.7-sonnet"), 200000);
+        // 与 model_limits 共用一份规格；这里只抽查 Accio 常用的几个
+        assert_eq!(get_model_context_window("gpt-6.1-sol"), 922_000);
+        assert_eq!(get_model_context_window("gpt-5"), 400_000);
+        assert_eq!(get_model_context_window("gpt-4.1"), 1_047_576);
+        assert_eq!(get_model_context_window("gpt-4.1-mini"), 128_000);
+        assert_eq!(get_model_context_window("kimi-k3.1-pro"), 1_048_576);
+        assert_eq!(get_model_context_window("claude-3-7-sonnet"), 200_000);
+        assert_eq!(get_model_context_window("claude-sonnet-5-5"), 1_000_000);
+        assert_eq!(get_model_context_window("unknown-model"), 128_000);
     }
 
     #[test]
@@ -2393,5 +3166,69 @@ mod tests {
 
         let parsed_filtered = parse_responses_api_response(&filtered_response, "gpt-4o");
         assert_eq!(parsed_filtered["finishReason"], "SAFETY");
+    }
+
+    #[test]
+    fn test_is_trusted_bridge_origin() {
+        assert!(is_trusted_bridge_origin("http://127.0.0.1:3000"));
+        assert!(is_trusted_bridge_origin("http://localhost:8080"));
+        assert!(is_trusted_bridge_origin("tauri://localhost"));
+        assert!(is_trusted_bridge_origin("https://tauri.localhost"));
+        assert!(is_trusted_bridge_origin("vscode-webview://d8h24h2f84"));
+
+        assert!(!is_trusted_bridge_origin("https://evil.com"));
+        assert!(!is_trusted_bridge_origin("http://malicious-hacker.com"));
+        assert!(!is_trusted_bridge_origin("http://localhost.attacker.com"));
+    }
+
+    #[test]
+    fn test_is_trusted_bridge_host() {
+        assert!(is_trusted_bridge_host("127.0.0.1"));
+        assert!(is_trusted_bridge_host("127.0.0.1:8787"));
+        assert!(is_trusted_bridge_host("localhost"));
+        assert!(is_trusted_bridge_host("localhost:8787"));
+        assert!(is_trusted_bridge_host("tauri.localhost"));
+        assert!(is_trusted_bridge_host("tauri.localhost:3000"));
+        assert!(is_trusted_bridge_host("[::1]"));
+        assert!(is_trusted_bridge_host("[::1]:8787"));
+
+        assert!(!is_trusted_bridge_host("evil.com"));
+        assert!(!is_trusted_bridge_host("rebind.evil.com:8787"));
+        assert!(!is_trusted_bridge_host("attacker.com"));
+        assert!(!is_trusted_bridge_host("127.0.0.1.attacker.com"));
+        assert!(!is_trusted_bridge_host("localhost.attacker.com:8787"));
+    }
+
+    #[test]
+    fn test_sliding_window_rate_limiter() {
+        let mut limiter = SlidingWindowRateLimiter::new(Duration::from_secs(10), 3);
+        assert!(limiter.check_and_record());
+        assert!(limiter.check_and_record());
+        assert!(limiter.check_and_record());
+        // 4th request must be rejected
+        assert!(!limiter.check_and_record());
+    }
+
+    #[test]
+    fn test_is_monetized_bridge_path() {
+        assert!(is_monetized_bridge_path("/api/adk/llm"));
+        assert!(is_monetized_bridge_path("/api/adk/llm/v1/chat/completions"));
+        assert!(is_monetized_bridge_path("/api/adk/embedding/embed"));
+        assert!(is_monetized_bridge_path("/api/tool/rlab/call"));
+        assert!(is_monetized_bridge_path("/api/mcp/proxy"));
+
+        // Free endpoints must not be throttled by monetized limiter
+        assert!(!is_monetized_bridge_path("/health"));
+        assert!(!is_monetized_bridge_path("/api/llm/config/v2"));
+    }
+
+    #[tokio::test]
+    async fn stale_generation_cannot_start_bridge_after_reset() {
+        // A task that read the generation before (or during) a reset must not
+        // start the Accio bridge once that reset has finished.
+        let stale = crate::reset::current_generation();
+        drop(crate::reset::begin_reset().unwrap());
+        let error = start_bridge(Some(0), Some(stale)).await.unwrap_err();
+        assert!(error.contains("已取消过期的配置任务"), "{error}");
     }
 }

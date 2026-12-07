@@ -1,10 +1,13 @@
-import { t, useLocale } from "../lib/i18n";
-import React, { useState } from "react";
-import { Wallet, RefreshCw, Loader2, AlertCircle, Coins } from "lucide-react";
+import React from "react";
+import {
+  Wallet,
+  RefreshCw,
+  Coins,
+} from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../lib/useAuth";
+import { openUrl } from "../lib/api";
 import { cn } from "../lib/utils";
-import TopupDialog from "./TopupDialog";
 
 export interface AccountBalanceCardProps {
   className?: string;
@@ -13,27 +16,21 @@ export interface AccountBalanceCardProps {
 export const AccountBalanceCard: React.FC<AccountBalanceCardProps> = ({
   className,
 }) => {
-  useLocale();
   const {
     authState,
     wallet,
-    isLoadingWallet,
     walletError,
+    isLoadingWallet,
     refreshWallet,
     setLoginModalOpen,
   } = useAuth();
-  const [topupOpen, setTopupOpen] = useState(false);
-
-  const handleOpenTopup = () => {
-    setTopupOpen(true);
-  };
 
   const handleManualRefresh = async () => {
     try {
-      await refreshWallet();
-      toast.success(t("ui.4a07a6fc839f"));
+      if (!await refreshWallet()) throw new Error("余额尚未确认");
+      toast.success("账号额度已更新");
     } catch {
-      toast.error(t("ui.5d12b62000a7"));
+      toast.error("刷新账号额度失败");
     }
   };
 
@@ -51,177 +48,92 @@ export const AccountBalanceCard: React.FC<AccountBalanceCardProps> = ({
           <div className="flex items-center gap-1.5">
             <Wallet size={12} className="opacity-60" />
             <span className="text-[10px] font-semibold uppercase tracking-wider opacity-75">
-              {t("ui.a53710fd7d15")}
+              账号额度余额
             </span>
           </div>
         </div>
         <div className="flex items-center justify-between mt-1">
           <span className="text-[11px] text-slate-400 dark:text-gray-500">
-            {t("ui.36baeffb16cc")}
+            登录后查看余额
           </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setLoginModalOpen(true)}
-              className="text-[10px] font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-            >
-              {t("ui.6c01b0cfd0e4")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setLoginModalOpen(true)}
-              className="text-[10px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer disabled:opacity-50"
-            >
-              {t("account.topup")}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setLoginModalOpen(true)}
+            className="text-[10px] font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+          >
+            去登录
+          </button>
         </div>
       </div>
     );
   }
 
+  const hasValidUsd = Number.isFinite(wallet?.quota_usd);
+
   return (
-    <>
-      <div
-        className={cn(
-          "p-2.5 rounded-xl border text-xs transition-all",
-          "bg-indigo-50/60 border-indigo-200/70 text-slate-800 dark:bg-indigo-500/10 dark:border-indigo-500/20 dark:text-slate-200",
-          className,
-        )}
-      >
-        {/* 头部：标题、用户分组与刷新/充值按钮 */}
-        <div className="flex items-center justify-between gap-1 mb-1">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Wallet
-              size={12}
-              className="text-indigo-600 dark:text-indigo-400 flex-shrink-0"
-            />
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-indigo-900 dark:text-indigo-300 opacity-90 truncate">
-              {t("ui.a53710fd7d15")}
-            </span>
-            {wallet?.group && (
-              <span
-                className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-indigo-200/60 text-indigo-800 dark:bg-indigo-400/20 dark:text-indigo-300 uppercase tracking-tight flex-shrink-0"
-                title={t("ui.16f9e83af0e0", { v0: wallet.group })}
-              >
-                {wallet.group}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1 flex-shrink-0">
-            {/* 刷新按钮 */}
-            <button
-              type="button"
-              onClick={() => void handleManualRefresh()}
-              disabled={isLoadingWallet}
-              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-50 text-slate-500 dark:text-gray-400"
-              title={t("ui.44ea1d810539")}
-            >
-              <RefreshCw
-                size={11}
-                className={
-                  isLoadingWallet ? "animate-spin text-indigo-600" : ""
+    <div
+      className={cn(
+        "p-3 rounded-2xl border text-xs transition-all",
+        "bg-white/80 dark:bg-white/5 border-slate-200/80 dark:border-white/10 shadow-2xs",
+        className,
+      )}
+    >
+      {/* 头部：账户余额 - USD 与复制/刷新 */}
+      <div className="flex items-center justify-between text-slate-400 dark:text-gray-500 mb-1">
+        <div className="flex items-center gap-1">
+          <span className="text-[10px] font-semibold tracking-wider">
+            账户余额 - USD
+          </span>
+          <button
+            type="button"
+            onClick={async () => {
+              if (hasValidUsd && wallet) {
+                try {
+                  await navigator.clipboard.writeText(wallet.quota_usd.toFixed(4));
+                  toast.success(`已复制余额: $${wallet.quota_usd.toFixed(4)}`);
+                } catch {
+                  toast.error("复制失败");
                 }
-              />
-            </button>
-
-            {/* 内置充值窗口 */}
-            <button
-              type="button"
-              onClick={() => void handleOpenTopup()}
-              className="flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-white/10 transition-colors cursor-pointer shadow-2xs"
-              title={t("ui.18a6c36399de")}
-            >
-              <span>{t("account.topup")}</span>
-            </button>
-          </div>
+              }
+            }}
+            disabled={!hasValidUsd}
+            className="p-0.5 hover:text-slate-700 dark:hover:text-gray-300 transition-colors cursor-pointer disabled:opacity-50"
+            title="复制美元余额"
+          >
+            <Coins size={11} />
+          </button>
         </div>
 
-        {/* 核心数值展示区域 */}
-        {isLoadingWallet && !wallet ? (
-          <div className="flex items-center gap-2 py-1">
-            <Loader2
-              size={13}
-              className="animate-spin text-indigo-600 dark:text-indigo-400 flex-shrink-0"
-            />
-            <span className="text-[11px] text-slate-500 dark:text-gray-400">
-              {t("ui.1e7950f4b216")}
-            </span>
-          </div>
-        ) : walletError && !wallet ? (
-          <div className="flex items-center justify-between gap-1 py-0.5">
-            <div className="flex items-center gap-1.5 min-w-0 text-amber-600 dark:text-amber-400">
-              <AlertCircle size={12} className="flex-shrink-0" />
-              <span className="text-[11px] truncate">{walletError}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => void handleManualRefresh()}
-              className="text-[10px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline flex-shrink-0 cursor-pointer"
-            >
-              {t("ui.e2d53a6d3a6a")}
-            </button>
-          </div>
-        ) : wallet ? (
-          <div>
-            {/* 账号额度按美元 1:1 显示 */}
-            <div className="flex items-baseline justify-between gap-1.5 mt-0.5">
-              <div className="flex items-baseline gap-1.5">
-                {wallet.quota < 0 ? (
-                  <span className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400">
-                    {t("ui.fa2de29515c3")}
-                  </span>
-                ) : (
-                  <span className="text-base font-extrabold font-mono text-slate-900 dark:text-white tracking-tight">
-                    ${wallet.quota_usd.toFixed(2)}
-                  </span>
-                )}
-              </div>
-
-              <div
-                className="flex items-center gap-1 text-[10px] font-mono text-slate-400 dark:text-gray-400"
-                title={t("ui.da1023b32326")}
-              >
-                <Coins size={10} className="text-amber-500" />
-                <span>1:1</span>
-              </div>
-            </div>
-
-            {/* 辅助指标栏：已消耗与充值跳转 */}
-            <div className="flex items-center justify-between text-[10px] text-slate-400 dark:text-gray-500 font-mono mt-1 pt-1 border-t border-indigo-200/50 dark:border-white/5">
-              <span
-                className="truncate mr-1"
-                title={t("ui.5bde8b56a297", {
-                  v0: wallet.used_quota_usd.toFixed(2),
-                })}
-              >
-                {t("message.cb2f09439534", {
-                  v0: wallet.used_quota_usd.toFixed(2),
-                })}
-              </span>
-              <button
-                type="button"
-                onClick={() => void handleOpenTopup()}
-                className="hover:text-indigo-600 dark:hover:text-indigo-300 text-indigo-600/80 dark:text-indigo-400/80 transition-colors flex items-center gap-0.5 cursor-pointer font-sans shrink-0"
-                title={t("ui.18a6c36399de")}
-              >
-                <span>{t("ui.7e64dae0afa7")}</span>
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2 py-1 text-slate-400 dark:text-gray-500 text-[11px]">
-            <span>{t("ui.ddb770a078ac")}</span>
-          </div>
-        )}
+        <button
+          type="button"
+          onClick={() => void handleManualRefresh()}
+          disabled={isLoadingWallet}
+          className="p-0.5 hover:text-slate-700 dark:hover:text-gray-300 transition-colors cursor-pointer disabled:opacity-50"
+          title="刷新额度"
+        >
+          <RefreshCw size={10} className={isLoadingWallet ? "animate-spin text-blue-500" : ""} />
+        </button>
       </div>
-      <TopupDialog
-        open={topupOpen}
-        onClose={() => setTopupOpen(false)}
-        onRefreshWallet={refreshWallet}
-      />
-    </>
+
+      {/* 核心数值与蓝色充值胶囊按钮 */}
+      <div className="flex items-center justify-between gap-2 mt-1">
+        <div>
+          <div className="text-lg font-bold font-mono text-slate-900 dark:text-white tracking-tight leading-none">
+            ${hasValidUsd && wallet ? wallet.quota_usd.toFixed(4) : "0.0000"}
+          </div>
+          {walletError && <div className="text-[10px] text-amber-600 mt-1">余额未确认，请重试刷新</div>}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void openUrl("https://ne.aineapi.com/wallet")}
+          className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 active:bg-blue-800 transition-colors shadow-xs cursor-pointer flex-shrink-0"
+          title="前往 Bob API 钱包页面充值"
+        >
+          充值
+        </button>
+      </div>
+    </div>
   );
 };
 

@@ -1,23 +1,19 @@
-/// 更新检查与多源容灾下载模块
-/// 针对国内网络、VPN 代理环境、死代理残留、镜像源单点故障等复杂场景进行了全面加固：
-///   1. 智能代理嗅探与死代理自愈（检测环境变量与 Windows 注册表 WinINet 代理，并进行 200ms TCP 握手探测，自动规避 10061 积极拒绝错误）
-///   2. 多通道 Manifest 检测（ghfast.top / gh-proxy.com / ghproxy.net / 官方 GitHub / jsDelivr / GitHub Raw / GitHub API）
-///   3. 多源容灾自动下载器（download_and_install_update）：
-///      - 支持官方直链、ghfast、gh-proxy、ghproxy.net 自动竞速与故障自动秒切
-///      - 支持流式分块写入、实时进度回显与源切换事件广播
-///      - 下载校验完成后自动调起 Windows 安装程序并退出应用生效
+//! 本站签名更新清单与安装包下载。
+use crate::update_trust::{
+    self, current_platform_key, is_newer, load_trust_state, record_accepted_install,
+    save_trust_state, select_trusted_update, TrustError, UntrustedVersionClaim, UpdateSelection,
+    VerifiedManifest, TAURI_UPDATER_PUBKEY_B64,
+};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 本站自托管更新元数据（第一优先级，国内直连稳定）
-const UPDATER_JSON_LOCAL_URL: &str = env!("AI_HELPER_BRAND_UPDATE_URL");
-const GITHUB_API_URL: &str = concat!(
-    "https://api.github.com/repos/",
-    env!("AI_HELPER_BRAND_REPOSITORY"),
-    "/releases/latest"
-);
+const UPDATER_JSON_LOCAL_URL: &str = "https://ne.aineapi.com/downloads/nez-api/latest.json";
+const UPDATER_JSON_GITHUB_URL: &str =
+    "https://github.com/xiaoer0215/n/releases/latest/download/latest.json";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(any(target_os = "windows", test))]
 const WINDOWS_UPDATE_INSTALLER_ARGS: [&str; 4] = ["/P", "/R", "/UPDATE", "/ARGS"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +36,8 @@ pub struct UpdateInfo {
     pub proxy_url: Option<String>,
     #[serde(default)]
     pub candidate_mirrors: Vec<CandidateMirror>,
+    #[serde(default)]
+    pub manifest_verified: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,23 +69,14 @@ pub enum UpdateDownloadEvent {
     Finished,
 }
 
-#[derive(Debug, Deserialize)]
-struct UpdaterJson {
-    version: String,
-    #[serde(default)]
-    notes: Option<String>,
-    #[serde(default)]
-    pub_date: Option<String>,
+fn trust_app_dir() -> std::path::PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".nez-api-helper")
 }
 
-#[derive(Debug, Deserialize)]
-struct GitHubRelease {
-    tag_name: String,
-    html_url: String,
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
-    published_at: Option<String>,
+fn signature_url_for(manifest_url: &str) -> String {
+    format!("{}.sig", manifest_url.trim_end_matches('/'))
 }
 
 /// 解析 host 和 port
@@ -158,54 +147,7 @@ fn get_windows_system_proxy() -> Option<String> {
     None
 }
 
-// macOS 的 HTTPS 代理设置使用 HTTP CONNECT，因此使用 http:// 地址。
-#[cfg(target_os = "macos")]
-fn parse_macos_system_proxy(settings: &str) -> Option<String> {
-    let values: std::collections::HashMap<_, _> = settings
-        .lines()
-        .filter_map(|line| line.trim().split_once(" : "))
-        .collect();
-
-    // 优先读取 HTTPS 代理，其次读取 HTTP 代理。
-    for prefix in ["HTTPS", "HTTP"] {
-        if values.get(format!("{prefix}Enable").as_str()) != Some(&"1") {
-            continue;
-        }
-
-        let host = values.get(format!("{prefix}Proxy").as_str());
-
-        let port = values
-            .get(format!("{prefix}Port").as_str())
-            .and_then(|value| value.parse::<u16>().ok())
-            .filter(|port| *port > 0);
-
-        if let (Some(host), Some(port)) = (host, port) {
-            let mut url = reqwest::Url::parse("http://localhost").ok()?;
-
-            if url.set_host(Some(host)).is_ok() && url.set_port(Some(port)).is_ok() {
-                return Some(url.as_str().trim_end_matches('/').to_owned());
-            }
-        }
-    }
-
-    None
-}
-
-#[cfg(target_os = "macos")]
-fn get_macos_system_proxy() -> Option<String> {
-    let output = std::process::Command::new("/usr/sbin/scutil")
-        .arg("--proxy")
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    parse_macos_system_proxy(std::str::from_utf8(&output.stdout).ok()?)
-}
-
-/// 获取当前配置的代理 URL（环境变量 + 系统代理）
+/// 获取当前配置的代理 URL（环境变量 + Windows 注册表）
 pub fn get_configured_proxy_url() -> Option<String> {
     for env_var in &[
         "HTTPS_PROXY",
@@ -232,13 +174,6 @@ pub fn get_configured_proxy_url() -> Option<String> {
     {
         if let Some(reg_proxy) = get_windows_system_proxy() {
             return Some(reg_proxy);
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(proxy) = get_macos_system_proxy() {
-            return Some(proxy);
         }
     }
 
@@ -289,7 +224,7 @@ pub fn create_client(timeout: Duration) -> Result<reqwest::Client, String> {
         .connect_timeout(timeout.min(Duration::from_secs(15)))
         .timeout(timeout);
 
-    if let Some(proxy_url) = get_cached_upstream_proxy_url() {
+    if let Some(proxy_url) = get_upstream_proxy_url() {
         if let Ok(proxy) = reqwest::Proxy::all(&proxy_url) {
             builder = builder.proxy(proxy);
             return builder
@@ -314,7 +249,7 @@ pub fn create_download_client(connect_timeout: Duration) -> Result<reqwest::Clie
         .tcp_keepalive(Duration::from_secs(15))
         .timeout(Duration::from_secs(1800));
 
-    if let Some(proxy_url) = get_cached_upstream_proxy_url() {
+    if let Some(proxy_url) = get_upstream_proxy_url() {
         if let Ok(proxy) = reqwest::Proxy::all(&proxy_url) {
             builder = builder.proxy(proxy);
             return builder
@@ -330,6 +265,7 @@ pub fn create_download_client(connect_timeout: Duration) -> Result<reqwest::Clie
 }
 
 /// 创建强制直连（绕过系统/环境代理）的下载客户端，专门用于国内 CDN 节点在代理环境下故障时的容灾重试
+#[allow(dead_code)]
 pub fn create_direct_download_client(connect_timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(format!("AI-Helper/{}", CURRENT_VERSION))
@@ -341,62 +277,41 @@ pub fn create_direct_download_client(connect_timeout: Duration) -> Result<reqwes
         .map_err(|e| format!("Failed to create direct HTTP download client: {}", e))
 }
 
-/// 语义化版本比对（如 "1.0.8" vs "1.0.1"）
+#[cfg_attr(not(test), allow(dead_code))]
 fn compare_versions(latest: &str, current: &str) -> bool {
-    let parse_version = |v: &str| -> Vec<u32> {
-        v.trim_start_matches('v')
-            .split('.')
-            .filter_map(|s| s.parse::<u32>().ok())
-            .collect()
-    };
-
-    let latest_parts = parse_version(latest);
-    let current_parts = parse_version(current);
-
-    for i in 0..latest_parts.len().max(current_parts.len()) {
-        let latest_part = latest_parts.get(i).unwrap_or(&0);
-        let current_part = current_parts.get(i).unwrap_or(&0);
-
-        if latest_part > current_part {
-            return true;
-        } else if latest_part < current_part {
-            return false;
-        }
-    }
-
-    false
+    is_newer(latest, current)
 }
 
 /// 获取全平台候选下载镜像源列表
-pub fn get_candidate_mirrors(version: &str) -> Vec<CandidateMirror> {
+fn installer_name_for_platform(version: &str, platform: &str) -> String {
     let clean_ver = version.trim_start_matches('v');
-    let slug = env!("AI_HELPER_BRAND_USER_AGENT_NAME").replace(' ', "-");
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    let suffix = "macOS-aarch64.dmg";
-    #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
-    let suffix = "macOS-x64.dmg";
-    #[cfg(not(target_os = "macos"))]
-    let suffix = "Windows-x64-Setup.exe";
-    let installer_name = format!("{slug}-v{clean_ver}-{suffix}");
-    let base = UPDATER_JSON_LOCAL_URL
-        .rsplit_once('/')
-        .expect("update URL has directory")
-        .0;
+    let suffix = match platform {
+        "darwin-aarch64" => "macOS-aarch64.dmg",
+        "darwin-x86_64" => "macOS-x64.dmg",
+        _ => "Windows-x64-Setup.exe",
+    };
+    format!("Nez-Api-v{}-{}", clean_ver, suffix)
+}
+
+pub fn get_candidate_mirrors(version: &str) -> Vec<CandidateMirror> {
+    let file = installer_name_for_platform(version, current_platform_key());
     vec![
         CandidateMirror {
-            name: env!("AI_HELPER_BRAND_NAME").into(),
-            url: format!("{base}/{installer_name}"),
+            name: "本站下载".into(),
+            url: format!("https://ne.aineapi.com/downloads/nez-api/{}", file),
         },
         CandidateMirror {
             name: "GitHub".into(),
             url: format!(
-                "https://github.com/{}/releases/download/v{clean_ver}/{installer_name}",
-                env!("AI_HELPER_BRAND_REPOSITORY")
+                "https://github.com/xiaoer0215/n/releases/download/v{}/{}",
+                version.trim_start_matches('v'),
+                file
             ),
         },
     ]
 }
 
+/// 检查更新对外主入口：按优先级 fallback 并附带多镜像候选列表
 pub async fn check_for_updates() -> Result<UpdateInfo, String> {
     let mut info = check_for_updates_internal().await?;
     info.proxy_url = get_upstream_proxy_url();
@@ -405,132 +320,277 @@ pub async fn check_for_updates() -> Result<UpdateInfo, String> {
 }
 
 async fn check_for_updates_internal() -> Result<UpdateInfo, String> {
-    match check_updater_json(UPDATER_JSON_LOCAL_URL, env!("AI_HELPER_BRAND_NAME")).await {
-        Ok(info) => Ok(info),
-        Err(error) => {
-            log::warn!("Brand update manifest unavailable: {}", error);
-            check_github_api().await
-        }
-    }
-}
-
-async fn check_updater_json(url: &str, source_name: &str) -> Result<UpdateInfo, String> {
-    let client = create_client(REQUEST_TIMEOUT)?;
-    log::info!("Checking for updates via {}...", source_name);
-
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("Request failed: {}", e))?;
-
-    if !response.status().is_success() {
-        return Err(format!(
-            "{} returned status: {}",
-            source_name,
-            response.status()
-        ));
-    }
-
-    let updater_info: UpdaterJson = response
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse updater.json: {}", e))?;
-
-    let latest_version = updater_info.version.trim_start_matches('v').to_string();
-    let current_version = CURRENT_VERSION.to_string();
-    let has_update = compare_versions(&latest_version, &current_version);
-
-    if has_update {
-        log::info!(
-            "New version found ({}): {} (Current: {})",
-            source_name,
-            latest_version,
-            current_version
-        );
-    } else {
-        log::info!(
-            "Up to date ({}): {} (Matches {})",
-            source_name,
-            current_version,
-            latest_version
-        );
-    }
-
-    let download_url = format!(
-        "https://github.com/{}/releases/tag/v{}",
-        env!("AI_HELPER_BRAND_REPOSITORY"),
-        latest_version
+    let platform = current_platform_key();
+    let state = load_trust_state(&trust_app_dir(), CURRENT_VERSION).map_err(|e| e.to_string())?;
+    let official = Some(
+        match fetch_signed_manifest(UPDATER_JSON_LOCAL_URL, "本站签名清单").await {
+            Ok(manifest) => Ok(manifest),
+            Err(_) => fetch_signed_manifest(UPDATER_JSON_GITHUB_URL, "GitHub 签名清单").await,
+        },
     );
+    let claims: Vec<UntrustedVersionClaim> = Vec::new();
+
+    let selection =
+        select_trusted_update(CURRENT_VERSION, official.clone(), &claims, &state, platform)
+            .map_err(|e| e.to_string())?;
+
+    let (latest_version, has_update, notes, published_at, download_url, source) = match &selection {
+        UpdateSelection::NoUpdate { latest_version } => (
+            latest_version.clone(),
+            false,
+            "已是最新版本".to_string(),
+            String::new(),
+            format!(
+                "https://github.com/xiaoer0215/n/releases/tag/v{}",
+                latest_version
+            ),
+            Some("signed-manifest".to_string()),
+        ),
+        UpdateSelection::Update { version, .. } => {
+            let verified = official
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .filter(|v| update_trust::normalize_version(&v.manifest.version) == *version)
+                .cloned()
+                .or_else(|| {
+                    claims
+                        .iter()
+                        .filter_map(|c| c.verified.as_ref())
+                        .find(|v| update_trust::normalize_version(&v.manifest.version) == *version)
+                        .cloned()
+                });
+            let (notes, published_at, download_url) = if let Some(v) = verified {
+                let artifact = v.manifest.platforms.get(platform);
+                (
+                    v.manifest.notes.clone().unwrap_or_default(),
+                    v.manifest.pub_date.clone().unwrap_or_default(),
+                    artifact.map(|a| a.url.clone()).unwrap_or_else(|| {
+                        format!("https://github.com/xiaoer0215/n/releases/tag/v{}", version)
+                    }),
+                )
+            } else {
+                (
+                    String::new(),
+                    String::new(),
+                    format!("https://github.com/xiaoer0215/n/releases/tag/v{}", version),
+                )
+            };
+            (
+                version.clone(),
+                true,
+                notes,
+                published_at,
+                download_url,
+                Some("signed-manifest".to_string()),
+            )
+        }
+    };
 
     Ok(UpdateInfo {
-        current_version,
+        current_version: CURRENT_VERSION.to_string(),
         latest_version,
         has_update,
         download_url,
-        release_notes: updater_info
-            .notes
-            .unwrap_or_else(|| "Release notes available on GitHub.".to_string()),
-        published_at: updater_info.pub_date.unwrap_or_default(),
-        source: Some(source_name.to_string()),
+        release_notes: notes,
+        published_at,
+        source,
         proxy_url: None,
         candidate_mirrors: Vec::new(),
+        manifest_verified: true,
     })
 }
 
-async fn check_github_api() -> Result<UpdateInfo, String> {
-    let client = create_client(REQUEST_TIMEOUT)?;
-    log::info!("Checking for updates via public GitHub API...");
+async fn fetch_signed_manifest(
+    url: &str,
+    source_name: &str,
+) -> Result<VerifiedManifest, TrustError> {
+    let client = create_client(REQUEST_TIMEOUT).map_err(TrustError::ReadFailed)?;
+    log::info!("Checking for signed updates via {}...", source_name);
+
+    let cache_buster = chrono::Utc::now().timestamp_millis();
+    let url_with_buster = if url.contains('?') {
+        format!("{}&_t={}", url, cache_buster)
+    } else {
+        format!("{}?_t={}", url, cache_buster)
+    };
 
     let response = client
-        .get(GITHUB_API_URL)
-        .header("Accept", "application/vnd.github+json")
+        .get(&url_with_buster)
+        .header(
+            reqwest::header::CACHE_CONTROL,
+            "no-cache, no-store, max-age=0",
+        )
+        .header(reqwest::header::PRAGMA, "no-cache")
         .send()
         .await
-        .map_err(|e| format!("Request failed: {}", e))?;
-
+        .map_err(|e| TrustError::ReadFailed(e.to_string()))?;
     if !response.status().is_success() {
-        return Err(format!("GitHub API returned status: {}", response.status()));
+        return Err(TrustError::MissingManifest);
     }
-
-    let release: GitHubRelease = response
-        .json()
+    let json = response
+        .bytes()
         .await
-        .map_err(|e| format!("Failed to parse release info: {}", e))?;
-    let latest_version = release.tag_name.trim_start_matches('v').to_string();
-    let current_version = CURRENT_VERSION.to_string();
-    let has_update = compare_versions(&latest_version, &current_version);
+        .map_err(|e| TrustError::ReadFailed(e.to_string()))?;
 
-    Ok(UpdateInfo {
-        current_version,
-        latest_version,
-        has_update,
-        download_url: release.html_url,
-        release_notes: release.body.unwrap_or_default(),
-        published_at: release.published_at.unwrap_or_default(),
-        source: Some("GitHub Release".to_string()),
-        proxy_url: None,
-        candidate_mirrors: Vec::new(),
-    })
+    let sig_url = signature_url_for(url);
+    let sig_url_with_buster = if sig_url.contains('?') {
+        format!("{}&_t={}", sig_url, cache_buster)
+    } else {
+        format!("{}?_t={}", sig_url, cache_buster)
+    };
+
+    let sig_response = client
+        .get(&sig_url_with_buster)
+        .header(
+            reqwest::header::CACHE_CONTROL,
+            "no-cache, no-store, max-age=0",
+        )
+        .header(reqwest::header::PRAGMA, "no-cache")
+        .send()
+        .await
+        .map_err(|e| TrustError::ReadFailed(e.to_string()))?;
+    if !sig_response.status().is_success() {
+        return Err(TrustError::MissingSignature);
+    }
+    let signature = sig_response
+        .text()
+        .await
+        .map_err(|e| TrustError::ReadFailed(e.to_string()))?;
+
+    update_trust::verify_signed_manifest(
+        &json,
+        Some(&signature),
+        TAURI_UPDATER_PUBKEY_B64,
+        current_platform_key(),
+        chrono::Utc::now(),
+    )
 }
 
+async fn resolve_verified_artifact(
+    version: &str,
+) -> Result<(VerifiedManifest, update_trust::PlatformArtifact), String> {
+    let platform = current_platform_key();
+    let state = load_trust_state(&trust_app_dir(), CURRENT_VERSION).map_err(|e| e.to_string())?;
+    let sources = [UPDATER_JSON_LOCAL_URL, UPDATER_JSON_GITHUB_URL];
+    let mut found: Option<VerifiedManifest> = None;
+    for url in sources {
+        if let Ok(verified) = fetch_signed_manifest(url, url).await {
+            if update_trust::normalize_version(&verified.manifest.version)
+                == update_trust::normalize_version(version)
+            {
+                found = Some(verified);
+                break;
+            }
+        }
+    }
+    let verified = found.ok_or_else(|| TrustError::MissingManifest.to_string())?;
+    update_trust::assert_artifact_allowed(&verified, CURRENT_VERSION, &state, platform)
+        .map_err(|e| e.to_string())?;
+    let artifact = verified
+        .manifest
+        .platforms
+        .get(platform)
+        .cloned()
+        .ok_or_else(|| TrustError::MissingPlatformEntry(platform.to_string()).to_string())?;
+    if artifact.signature.trim().is_empty() {
+        return Err(TrustError::MissingSignature.to_string());
+    }
+    Ok((verified, artifact))
+}
+
+/// 计算本地文件的 SHA-256 哈希值 (小写十六进制)
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn compute_file_sha256(path: &std::path::Path) -> Result<String, String> {
+    update_trust::sha256_file(path).map_err(|e| e.to_string())
+}
+
+/// 尝试从各备选镜像与官方源获取该版本权威的 SHA256SUMS.txt
+async fn fetch_release_sha256sums(client: &reqwest::Client, version: &str) -> Option<String> {
+    let clean_ver = version.trim_start_matches('v');
+    let candidate_urls = ["https://ne.aineapi.com/downloads/nez-api/SHA256SUMS.txt".to_owned()];
+    for url in &candidate_urls {
+        let cache_buster = chrono::Utc::now().timestamp_millis();
+        let url_with_buster = if url.contains('?') {
+            format!("{}&_t={}", url, cache_buster)
+        } else {
+            format!("{}?_t={}", url, cache_buster)
+        };
+
+        if let Ok(resp) = client
+            .get(&url_with_buster)
+            .header(
+                reqwest::header::CACHE_CONTROL,
+                "no-cache, no-store, max-age=0",
+            )
+            .header(reqwest::header::PRAGMA, "no-cache")
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(text) = resp.text().await {
+                    if text.contains(&format!("Nez-Api-v{}", clean_ver))
+                        || text.contains(&format!("Nez-Api-{}", clean_ver))
+                    {
+                        log::info!("成功从 {} 获取到权威 SHA256SUMS 校验清单", url);
+                        return Some(text);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 从 SHA256SUMS.txt 文本中解析指定安装包名称对应的预期哈希值
+pub fn parse_expected_hash(sums_text: &str, file_name: &str) -> Option<String> {
+    for line in sums_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.len() >= 2 {
+            let hash = parts[0];
+            let name = parts[1].trim_start_matches('*');
+            if name.eq_ignore_ascii_case(file_name) {
+                return Some(hash.to_lowercase());
+            }
+        }
+    }
+    None
+}
+
+/// 多源容灾自动下载并在验签通过后启动更新安装包。
+/// 未通过签名、平台或防重放检查的文件不会进入可启动路径。
 pub async fn download_and_install_update(
     version: String,
     on_event: tauri::ipc::Channel<UpdateDownloadEvent>,
 ) -> Result<(), String> {
     let clean_ver = version.trim_start_matches('v');
+    let (verified, artifact) = resolve_verified_artifact(clean_ver).await?;
+    let platform = current_platform_key();
+    let staging = update_trust::create_secure_update_staging_dir().map_err(|e| e.to_string())?;
+    let temp_file_path = update_trust::staging_payload_path(staging.path(), platform);
+
     let candidate_mirrors = get_candidate_mirrors(clean_ver);
-    let temp_dir = std::env::temp_dir();
-    #[cfg(target_os = "macos")]
-    let temp_file_path = temp_dir.join(format!("AI-Helper-v{}-macOS.dmg", clean_ver));
-    #[cfg(not(target_os = "macos"))]
-    let temp_file_path = temp_dir.join(format!("AI-Helper-v{}-Windows-x64-Setup.exe", clean_ver));
+    if candidate_mirrors
+        .first()
+        .is_none_or(|mirror| mirror.url != artifact.url)
+    {
+        return Err("签名清单中的安装包地址与本站发布目录不匹配".into());
+    }
 
     // 使用大文件流式下载客户端，避免全局超时掐断下载
     let client = create_download_client(Duration::from_secs(30))?;
     let mut last_error = String::new();
 
     for (idx, mirror) in candidate_mirrors.iter().enumerate() {
+        if !mirror.url.starts_with("https://") {
+            last_error = "拒绝非 HTTPS 更新下载地址".to_string();
+            continue;
+        }
+
         log::info!(
             "Attempting to download update from [{}]: {}",
             mirror.name,
@@ -657,26 +717,90 @@ pub async fn download_and_install_update(
             }
         }
 
-        // 下载圆满成功！
         log::info!(
-            "Update installer successfully downloaded from {} ({} bytes)",
+            "Update installer downloaded from {} ({} bytes), verifying signature",
             mirror.name,
             downloaded
         );
+
+        let digest = match update_trust::verify_installer_file(
+            &temp_file_path,
+            &artifact,
+            TAURI_UPDATER_PUBKEY_B64,
+        ) {
+            Ok(digest) => digest,
+            Err(e) => {
+                last_error = e.to_string();
+                log::error!("安装包验签失败，已删除临时文件: {}", last_error);
+                let _ = std::fs::remove_file(&temp_file_path);
+                continue;
+            }
+        };
+
+        let target_installer_name = installer_name_for_platform(clean_ver, platform);
+        if let Some(sums_text) = fetch_release_sha256sums(&client, clean_ver).await {
+            if let Some(expected_hash) = parse_expected_hash(&sums_text, &target_installer_name) {
+                if !digest.eq_ignore_ascii_case(&expected_hash) {
+                    let _ = std::fs::remove_file(&temp_file_path);
+                    last_error = format!(
+                        "安装包 SHA-256 与 SHA256SUMS 不一致（签名已通过但仍拒绝）: 预期 {}, 实际 {}",
+                        expected_hash, digest
+                    );
+                    log::error!("{}", last_error);
+                    continue;
+                }
+            }
+        }
+
+        if !update_trust::is_executable_staging_path(&temp_file_path) {
+            let _ = std::fs::remove_file(&temp_file_path);
+            return Err("安装包不在受保护的临时目录中，已拒绝执行".to_string());
+        }
+
+        let digest_again = match update_trust::verify_installer_file(
+            &temp_file_path,
+            &artifact,
+            TAURI_UPDATER_PUBKEY_B64,
+        ) {
+            Ok(digest) => digest,
+            Err(e) => {
+                let _ = std::fs::remove_file(&temp_file_path);
+                return Err(format!("执行前复验失败: {}", e));
+            }
+        };
+        if digest_again != digest {
+            let _ = std::fs::remove_file(&temp_file_path);
+            return Err("执行前文件内容已变化，已拒绝安装".to_string());
+        }
+
+        let mut state =
+            load_trust_state(&trust_app_dir(), CURRENT_VERSION).map_err(|e| e.to_string())?;
+        record_accepted_install(
+            &mut state,
+            &verified.manifest.version,
+            if verified.manifest.release_seq > 0 {
+                verified.manifest.release_seq
+            } else {
+                update_trust::version_to_seq(&verified.manifest.version)
+            },
+            &digest,
+        );
+        save_trust_state(&trust_app_dir(), &state).map_err(|e| e.to_string())?;
+
         let _ = on_event.send(UpdateDownloadEvent::Finished);
 
-        // 启动安装程序并退出当前应用
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
-            log::info!("Launching installer: {:?}", temp_file_path);
+            log::info!("Launching verified installer: {:?}", temp_file_path);
             let spawn_res = std::process::Command::new(&temp_file_path)
                 .args(WINDOWS_UPDATE_INSTALLER_ARGS)
-                .creation_flags(0x00000008 | 0x00000200) // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+                .creation_flags(0x00000008 | 0x00000200)
                 .spawn();
 
             match spawn_res {
                 Ok(_) => {
+                    std::mem::forget(staging);
                     log::info!("Installer launched successfully. Exiting current process.");
                     std::process::exit(0);
                 }
@@ -697,6 +821,7 @@ pub async fn download_and_install_update(
 
             match spawn_res {
                 Ok(_) => {
+                    std::mem::forget(staging);
                     log::info!("DMG package opened successfully. Exiting current process.");
                     std::process::exit(0);
                 }
@@ -765,14 +890,56 @@ mod tests {
     fn test_get_candidate_mirrors() {
         let mirrors = get_candidate_mirrors("1.0.32");
         assert_eq!(mirrors.len(), 2);
-        let prefix = format!(
-            "{}-v1.0.32-",
-            env!("AI_HELPER_BRAND_USER_AGENT_NAME").replace(' ', "-")
-        );
         for m in &mirrors {
-            assert!(m.url.contains(&prefix));
+            assert!(m.url.contains(&installer_name_for_platform(
+                "1.0.32",
+                current_platform_key()
+            )));
         }
-        assert!(mirrors[0].url.starts_with(env!("AI_HELPER_BRAND_SITE_URL")));
-        assert!(mirrors[1].url.contains(env!("AI_HELPER_BRAND_REPOSITORY")));
+        assert!(mirrors.iter().any(|m| m
+            .url
+            .starts_with("https://ne.aineapi.com/downloads/nez-api/")));
+    }
+
+    #[test]
+    fn installer_names_match_signed_release_artifacts() {
+        assert_eq!(
+            installer_name_for_platform("v1.0.70", "darwin-aarch64"),
+            "Nez-Api-v1.0.70-macOS-aarch64.dmg"
+        );
+        assert_eq!(
+            installer_name_for_platform("1.0.70", "darwin-x86_64"),
+            "Nez-Api-v1.0.70-macOS-x64.dmg"
+        );
+        assert_eq!(
+            installer_name_for_platform("1.0.70", "windows-x86_64"),
+            "Nez-Api-v1.0.70-Windows-x64-Setup.exe"
+        );
+    }
+
+    #[test]
+    fn compute_file_sha256_matches_empty_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.bin");
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(
+            compute_file_sha256(&path).unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    #[test]
+    fn test_parse_expected_hash() {
+        let sample = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  Nez-Api-v1.0.66-Windows-x64-Setup.exe\n\
+                      a1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0 *Nez-Api-v1.0.66-macOS.dmg";
+        assert_eq!(
+            parse_expected_hash(sample, "Nez-Api-v1.0.66-Windows-x64-Setup.exe"),
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string())
+        );
+        assert_eq!(
+            parse_expected_hash(sample, "Nez-Api-v1.0.66-macOS.dmg"),
+            Some("a1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0".to_string())
+        );
+        assert_eq!(parse_expected_hash(sample, "NonExistent.exe"), None);
     }
 }

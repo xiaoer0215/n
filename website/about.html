@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>关于 Bob AI Helper：维护者、与 Bob API 的关系和术语说明 | Bob AI Helper</title>
+  <meta name="description"
+    content="Bob AI Helper（简称 AI Helper）是由 GitHub 用户 TF49 维护的 MIT 开源桌面工具，用于配置 Cursor、Claude Code、ChatGPT 桌面端等 AI 编程客户端的 API。本页说明维护者、与 Bob API 的关系、数据处理方式，以及 Claude code Max、国产Token计划等分组名称的含义。">
+  <link rel="canonical" href="https://ne.aineapi.com/about.html">
+  <meta name="robots" content="index, follow, max-snippet:-1">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Bob AI Helper">
+  <meta property="og:title" content="关于 Bob AI Helper">
+  <meta property="og:description" content="维护者、与 Bob API 的关系、数据处理方式与术语说明。">
+  <meta property="og:url" content="https://ne.aineapi.com/about.html">
+  <meta property="og:image" content="https://ne.aineapi.com/assets/app-preview.png">
+  <link rel="icon" type="image/x-icon" href="/assets/favicon.ico">
+  <link rel="stylesheet" href="/assets/docs.css?v=1.0.90">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "AboutPage",
+        "@id": "https://ne.aineapi.com/about.html#webpage",
+        "url": "https://ne.aineapi.com/about.html",
+        "name": "关于 Bob AI Helper",
+        "inLanguage": "zh-CN",
+        "datePublished": "2026-11-22",
+        "dateModified": "2026-11-29",
+        "about": { "@id": "https://ne.aineapi.com/#software" },
+        "author": { "@id": "https://ne.aineapi.com/about.html#maintainer" },
+        "publisher": { "@id": "https://ne.aineapi.com/#organization" }
+      },
+      {
+        "@type": "Person",
+        "@id": "https://ne.aineapi.com/about.html#maintainer",
+        "name": "TF49",
+        "description": "Bob AI Helper 的作者与维护者",
+        "url": "https://ne.aineapi.com/about.html",
+        "sameAs": ["https://github.com/TF49"]
+      },
+      {
+        "@type": "DefinedTermSet",
+        "@id": "https://ne.aineapi.com/about.html#groups",
+        "name": "Bob AI Helper 一键配置使用的 Bob API 令牌分组",
+        "hasDefinedTerm": [
+          {
+            "@type": "DefinedTerm",
+            "name": "Claude code Max",
+            "description": "Bob API 账号下供 Claude Code 与 Cursor 使用的令牌分组。AI Helper 一键配置 Claude Code 或 Cursor 时使用该分组的 API Key，推荐模型为 claude-sonnet-5-5。"
+          },
+          {
+            "@type": "DefinedTerm",
+            "name": "Codex-不降质",
+            "description": "Bob API 账号下供 ChatGPT 桌面端使用的令牌分组。AI Helper 一键配置 ChatGPT 时使用该分组的 API Key，推荐模型为 gpt-5.6-sol。"
+          },
+          {
+            "@type": "DefinedTerm",
+            "name": "国产Token计划",
+            "description": "Bob API 账号下供国产模型使用的令牌分组。AI Helper 一键配置 WorkBuddy、Accio Work 时使用该分组的 API Key（推荐模型 glm-5.3），配置 DeepSeek Harness 时写入该分组 Key 下全部可对话模型（默认 deepseek-v4.1-flash）。"
+          }
+        ]
+      },
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "Bob AI Helper", "item": "https://ne.aineapi.com/" },
+          { "@type": "ListItem", "position": 2, "name": "关于", "item": "https://ne.aineapi.com/about.html" }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+
+<body>
+  <header class="doc-nav">
+    <div class="doc-nav-inner">
+      <a class="doc-brand" href="/"><img src="/assets/logo.png" alt="Bob AI Helper Logo" width="28" height="28">Bob AI Helper</a>
+      <nav class="doc-nav-links" aria-label="主导航">
+        <a href="/guides/">教程</a><a href="/#downloads">下载</a><a class="hide-sm" href="https://github.com/xiaoer0215/n">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="doc-main">
+    <p class="breadcrumb"><a href="/">Bob AI Helper</a> / 关于</p>
+    <article>
+      <h1>关于 Bob AI Helper</h1>
+      <p class="doc-meta">当前版本 <span class="current-version-tag">v1.0.90</span> · 最后更新 <time class="last-updated" datetime="2026-11-29">2026-11-29</time></p>
+
+      <div class="tldr">
+        <p><strong>简短回答：</strong>Bob AI Helper（应用内显示为 AI Helper）是一款 MIT 开源的桌面工具，由 GitHub 用户 <a href="https://github.com/TF49">TF49</a> 开发和维护，源码在 <a href="https://github.com/xiaoer0215/n">github.com/xiaoer0215/n</a>。它用来在 Windows 和 macOS 上配置 Cursor、Claude Code、ChatGPT 桌面端等 AI 编程客户端的 API 地址、API Key 和模型。它配合 Bob API 服务使用：可选 BobAPI 官方节点或 TaijiAI 加速节点（备用线路），手动填写 API Key，或登录 Bob API 账号使用「一键配置」。</p>
+      </div>
+
+      <h2>谁在维护</h2>
+      <p>AI Helper 由 <a href="https://github.com/TF49">TF49</a> 编写并维护，基于 Tauri 2、Rust、React 和 TypeScript 构建。版本发布记录见 <a href="https://github.com/xiaoer0215/n/releases">GitHub Releases</a>，问题反馈和功能建议请提交到 <a href="https://github.com/xiaoer0215/n/issues">GitHub Issues</a>。</p>
+
+      <h2>和 Bob API 是什么关系</h2>
+      <p>本站托管在 <code>ne.aineapi.com</code>。AI Helper 内置了 Bob API 账号登录，登录后可以使用「一键配置」：按客户端自动选择对应分组的 API Key 和推荐模型并写入配置。</p>
+      <p>不登录也可以使用 AI Helper。每个客户端面板都可以选择 BobAPI 官方节点（<code>https://ne.aineapi.com</code>）或 TaijiAI 加速节点（<code>https://ne.aineapi.com</code>，备用线路），再手动填写 API Key 和模型（手动填写的 Key 首次用于某个节点时需点一次「确认用于此节点」）。从账号获取的 Key 和「一键配置」只能用于 BobAPI 官方节点。AI Helper 不提供填写其他 API 服务商地址的入口。客户端本身免费，模型调用按 Bob API 的用量计费。</p>
+
+      <h2>AI Helper 怎么处理你的数据</h2>
+      <ul>
+        <li>API Key 只写入本机各客户端的配置文件，只会发送到你所选的 BobAPI 节点；从账号获取的 Key 只能发往 Bob API 官方域名。</li>
+        <li>登录会话凭据在 Windows 上用 DPAPI 加密，在 macOS 上存入钥匙串。</li>
+        <li>首次修改某个客户端的配置前会保存快照，可以在设置页一键恢复。</li>
+        <li>自动更新使用签名清单和 SHA-256 校验，下载源为官网、国内镜像和 GitHub Releases。</li>
+      </ul>
+
+      <h2 id="groups">术语：一键配置中的「分组」是什么</h2>
+      <p>「分组」指 Bob API 账号下用来给 API Key 归类的令牌分组名称，不是模型名。一键配置时，AI Helper 会按客户端选用对应分组的 Key；账号下没有该分组的 Key 时会自动创建。手动配置不涉及分组。</p>
+      <div class="table-wrap">
+        <table style="min-width: 640px">
+          <thead>
+            <tr><th>分组名称</th><th>含义</th><th>使用它的客户端</th><th>一键配置的推荐模型</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code style="white-space: nowrap">Claude code Max</code></td><td>Claude 模型令牌分组</td><td>Claude Code、Cursor</td><td><code>claude-sonnet-5-5</code></td></tr>
+            <tr><td><code style="white-space: nowrap">Codex-不降质</code></td><td>ChatGPT 桌面端专用令牌分组</td><td>ChatGPT Desktop</td><td><code>gpt-5.6-sol</code></td></tr>
+            <tr><td><code style="white-space: nowrap">国产Token计划</code></td><td>国产模型专用令牌分组</td><td>WorkBuddy、Accio Work、DeepSeek Harness</td><td><code>glm-5.3</code>；DeepSeek Harness 写入该 Key 下全部可对话模型，默认 <code>deepseek-v4.1-flash</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>名称说明</h2>
+      <p>还有其他产品也叫「AI Helper」，例如 Discourse 论坛插件和一些浏览器扩展。本站介绍的 Bob AI Helper（应用内显示为 AI Helper）是发布在 <code>ne.aineapi.com</code> 和 <code>github.com/xiaoer0215/n</code> 的桌面配置工具，与它们无关。</p>
+
+      <p><a class="cta" href="/#downloads">下载 AI Helper</a></p>
+      <p>相关页面：<a href="/guides/">使用教程</a> · <a href="/en/">English overview</a> · <a href="/llms.txt">llms.txt</a></p>
+    </article>
+  </main>
+
+  <footer class="doc-footer">
+    <div class="doc-footer-inner">
+      <span><a href="/">首页</a><a href="/guides/">教程</a><a href="/about.html">关于</a><a href="/en/">English</a><a href="https://github.com/xiaoer0215/n">GitHub</a></span>
+      <span>© 2026 Bob AI Helper · MIT License</span>
+    </div>
+  </footer>
+</body>
+
+</html>

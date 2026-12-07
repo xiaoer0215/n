@@ -27,7 +27,7 @@ const ThemeProviderContext = createContext<ThemeContextValue | undefined>(
 
 export function ThemeProvider({
   children,
-  defaultTheme = "dark",
+  defaultTheme = "light",
   storageKey = "ai-helper-theme",
 }: ThemeProviderProps) {
   const getInitialTheme = (): Theme => {

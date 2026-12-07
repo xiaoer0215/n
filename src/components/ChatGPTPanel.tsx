@@ -1,7 +1,3 @@
-import WorkspaceActions from "./WorkspaceActions";
-import { useApiEndpointState } from "../lib/site-content";
-import { t, useLocale } from "../lib/i18n";
-import { useConfigReload } from "./ConfigChangeNotice";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -17,14 +13,16 @@ import {
   Sparkles,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { ToolHeadingIcon } from "./ToolIcon";
+import { OpenAIIcon } from "./BrandIcons";
 import { fetchCodexModels, getCodexConfig } from "../lib/api";
 import { ConfigPathBar } from "./ConfigPathBar";
 import { NodeCardSelector } from "./NodeCardSelector";
 import { ApiKeyInput } from "./ApiKeyInput";
+import { ChannelGroupMonitor } from "./ChannelGroupMonitor";
 import { ModelInput } from "./ModelInput";
 import { Label } from "./ui/label";
-import { cn } from "../lib/utils";
+import { cn, isClaudeModel, CLAUDE_MODEL_IN_CODEX_MESSAGE } from "../lib/utils";
+import { PRESET_URLS } from "../types";
 import { useModelFetch } from "../lib/useModelFetch";
 import { useBoundTokenGroup } from "../lib/useBoundTokenGroup";
 import { SpotlightCard } from "./react-bits/SpotlightCard";
@@ -49,8 +47,7 @@ const stepVariants = {
 const TOTAL_STEPS = 4;
 
 export function ChatGPTPanel() {
-  useLocale();
-  const [url, setUrl] = useApiEndpointState();
+  const [url, setUrl] = useState<string>(PRESET_URLS[0]);
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");
   const [configExists, setConfigExists] = useState(false);
@@ -65,11 +62,16 @@ export function ChatGPTPanel() {
   const [maxStepReached, setMaxStepReached] = useState(0);
   const [configConfirmed, setConfigConfirmed] = useState(false);
 
-  const { models, refreshingModels, refreshModels } = useModelFetch(
-    url,
-    apiKey,
-    fetchCodexModels,
+  const {
+    models: fetchedModels,
+    refreshingModels,
+    refreshModels,
+  } = useModelFetch(url, apiKey, fetchCodexModels);
+  // ChatGPT 禁止使用 Claude 模型，不在候选列表中展示
+  const models = fetchedModels.filter(
+    (m) => !isClaudeModel(m.id) && !isClaudeModel(m.ownedBy ?? ""),
   );
+  const modelIsClaude = isClaudeModel(model);
   const { group: apiKeyGroup, onBoundTokenChange } = useBoundTokenGroup(
     "chatgpt",
     apiKey,
@@ -80,10 +82,10 @@ export function ChatGPTPanel() {
     try {
       const cfg = await getCodexConfig();
       const loadedUrl = cfg.base_url?.trim();
-      if (loadedUrl) {
+      if (cfg.config_exists && loadedUrl) {
         setUrl(loadedUrl);
       } else {
-        setUrl("");
+        setUrl(PRESET_URLS[0]);
       }
       setApiKey(cfg.api_key || "");
       setModel(cfg.model || "");
@@ -95,13 +97,12 @@ export function ChatGPTPanel() {
         setMaxStepReached(TOTAL_STEPS - 1);
       }
     } catch (e) {
-      toast.error(t("ui.47744b9386c3", { v0: e }));
+      toast.error(`读取配置失败: ${e}`);
     } finally {
       setLoading(false);
     }
   };
 
-  useConfigReload("codex", load);
   useEffect(() => {
     void load();
   }, []);
@@ -112,15 +113,19 @@ export function ChatGPTPanel() {
 
   const goToStep = (step: number) => {
     if (step > 1 && !apiKey.trim()) {
-      toast.warning(t("ui.4660206d9c15"));
+      toast.warning("请先在第 2 步输入 API Key");
       setDirection(1 > currentStep ? 1 : -1);
       setCurrentStep(1);
       setShowSummary(false);
       setConfigConfirmed(false);
       return;
     }
-    if (step > 2 && !model.trim()) {
-      toast.warning(t("ui.b9fb83a45081"));
+    if (step > 2 && (!model.trim() || isClaudeModel(model))) {
+      if (isClaudeModel(model)) {
+        toast.error(CLAUDE_MODEL_IN_CODEX_MESSAGE);
+      } else {
+        toast.warning("请先在第 3 步选择或输入测试模型");
+      }
       setDirection(2 > currentStep ? 1 : -1);
       setCurrentStep(2);
       setShowSummary(false);
@@ -138,11 +143,15 @@ export function ChatGPTPanel() {
 
   const handleNext = () => {
     if (currentStep === 1 && !apiKey.trim()) {
-      toast.warning(t("ui.99a3ab7c4480"));
+      toast.warning("请输入 API Key");
       return;
     }
     if (currentStep === 2 && !model.trim()) {
-      toast.warning(t("ui.362d5a86e453"));
+      toast.warning("请选择或输入测试模型");
+      return;
+    }
+    if (currentStep === 2 && isClaudeModel(model)) {
+      toast.error(CLAUDE_MODEL_IN_CODEX_MESSAGE);
       return;
     }
     if (currentStep < TOTAL_STEPS - 1) {
@@ -158,15 +167,20 @@ export function ChatGPTPanel() {
 
   const handleSave = () => {
     if (!apiKey.trim()) {
-      toast.warning(t("ui.99a3ab7c4480"));
+      toast.warning("请输入 API Key");
       return;
     }
     if (!model.trim()) {
-      toast.warning(t("ui.362d5a86e453"));
+      toast.warning("请选择或输入测试模型");
       return;
     }
-    if (!showSummary && (currentStep !== TOTAL_STEPS - 1 || !configConfirmed)) {
-      toast.warning(t("ui.97ddd03fc188"));
+    if (isClaudeModel(model)) {
+      toast.error(CLAUDE_MODEL_IN_CODEX_MESSAGE);
+      goToStep(2);
+      return;
+    }
+    if (currentStep !== TOTAL_STEPS - 1 || !configConfirmed) {
+      toast.warning("请先勾选确认配置无误");
       if (currentStep !== TOTAL_STEPS - 1) {
         goToStep(TOTAL_STEPS - 1);
       }
@@ -185,47 +199,46 @@ export function ChatGPTPanel() {
     apiKey.length > 8
       ? `${apiKey.slice(0, 4)}...${apiKey.slice(-4)}`
       : apiKey
-        ? t("ui.c6f6a42e6f8d")
+        ? "已填写"
         : undefined;
 
   const STEPS: StepDef[] = [
-    { label: t("ui.454da0d646d3"), summary: urlSummary },
+    { label: "接入节点", summary: urlSummary },
     { label: "API Key", summary: keySummary },
-    { label: t("ui.4e769dd289db"), summary: model || undefined },
-    {
-      label: t("ui.6d9a386c6586"),
-      summary: configConfirmed ? t("ui.d9fea67ad2be") : undefined,
-    },
+    { label: "选择模型", summary: model || undefined },
+    { label: "确认配置", summary: configConfirmed ? "已确认" : undefined },
   ];
 
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center flex-1 h-full min-h-[300px] gap-3">
-        <Loader2 className="animate-spin text-blue-500" size={36} />
+        <Loader2 className="animate-spin text-black dark:text-white" size={36} />
         <span className="text-xs text-slate-500 dark:text-gray-400 animate-pulse">
-          {t("ui.eec298e8d729")}
+          正在读取 ChatGPT 本地配置文件...
         </span>
       </div>
     );
   }
 
   return (
-    <div className="tool-config-panel w-full flex flex-col gap-6 pb-4">
+    <div className="w-full min-h-full flex flex-col justify-between gap-5 pb-2">
       {/* ── 顶部面板标题栏 ── */}
-      <div className="tool-panel-header flex flex-col gap-4 pb-5 border-b border-slate-200/80 dark:border-white/10 flex-shrink-0">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-200/80 dark:border-white/10 flex-shrink-0">
         <div className="flex items-center gap-3">
-          <ToolHeadingIcon id="codex" />
+          <div className="w-10 h-10 rounded-xl bg-neutral-100 text-black border border-neutral-200 dark:bg-white/10 dark:text-white dark:border-white/20 flex items-center justify-center flex-shrink-0 shadow-xs">
+            <OpenAIIcon size={22} />
+          </div>
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-base font-bold text-slate-900 dark:text-white">
-                {t("ui.c56a9c2badeb")}
+                ChatGPT 接入配置
               </h1>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/30">
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-800 border border-neutral-200 dark:bg-white/10 dark:text-white dark:border-white/20">
                 OpenAI Protocol
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-              {t("ui.a072d2ca5e96")}
+              为 ChatGPT 桌面客户端配置服务地址、API Key 与模型
             </p>
           </div>
         </div>
@@ -235,23 +248,22 @@ export function ChatGPTPanel() {
             <button
               type="button"
               onClick={() => goToStep(0)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:border-blue-500/30 dark:text-blue-300 shadow-2xs cursor-pointer"
-              title={t("ui.e88600ebcc8d")}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors bg-neutral-100 hover:bg-neutral-200 border-neutral-200 text-black dark:bg-white/10 dark:hover:bg-white/20 dark:border-white/20 dark:text-white shadow-2xs cursor-pointer"
+              title="切换到分步配置向导引导模式"
             >
               <Sparkles size={12} />
-              <span>{t("ui.a5f46fb54bb8")}</span>
+              <span>分步向导</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => void load()}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors bg-white hover:bg-slate-50 border-slate-200 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:border-white/10 dark:text-gray-300 shadow-2xs cursor-pointer"
-            title={t("ui.0d9e9ec60c06")}
+            title="重新载入本地配置"
           >
             <RefreshCw size={12} />
-            <span>{t("common.reload")}</span>
+            <span>重新载入</span>
           </button>
-          {showSummary && <WorkspaceActions agent="codex" />}
           <ConfigPathBar
             path={configPath}
             shortPath="~/.codex/config.toml"
@@ -275,31 +287,40 @@ export function ChatGPTPanel() {
       )}
 
       {/* ── 主内容工作区 ── */}
-      <div className="tool-panel-content w-full flex flex-col gap-4">
+      <div className="w-full flex-1 flex flex-col gap-4">
         {showSummary ? (
           /* ── 摘要视图（已有配置时默认呈现） ── */
           <div className="w-full flex flex-col gap-4">
             <SpotlightCard
-              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm"
-              spotlightColor="rgba(59, 130, 246, 0.12)"
+              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+              spotlightColor="rgba(255, 255, 255, 0.08)"
             >
               <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100 dark:border-white/5">
                 <div className="flex items-center gap-2">
-                  <CheckCircle2 size={18} className="text-emerald-500" />
+                  <CheckCircle2
+                    size={18}
+                    className={modelIsClaude ? "text-red-500" : "text-emerald-500"}
+                  />
                   <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                    {t("ui.2f8f89f2092a")}
+                    当前配置概览
                   </span>
                 </div>
-                <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-500/20">
-                  {t("ui.f2afde8960a6")}
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-neutral-800 dark:text-neutral-200 bg-neutral-100 dark:bg-neutral-900 px-2.5 py-0.5 rounded-full border border-neutral-200 dark:border-neutral-800">
+                  <span
+                    className={cn(
+                      "w-1.5 h-1.5 rounded-full",
+                      modelIsClaude ? "bg-red-500" : "bg-emerald-500",
+                    )}
+                  />
+                  {modelIsClaude ? "需更换模型" : "已就绪"}
                 </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5">
                   <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-                    <Server size={13} className="text-blue-500" />
-                    <span>{t("ui.e83d1c572f65")}</span>
+                    <Server size={13} className="text-black dark:text-white" />
+                    <span>服务网关节点</span>
                   </div>
                   <div
                     className="text-xs font-mono font-medium text-slate-800 dark:text-gray-200 truncate"
@@ -311,45 +332,72 @@ export function ChatGPTPanel() {
 
                 <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5 min-w-0">
                   <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-                    <KeyRound size={13} className="text-blue-500 shrink-0" />
-                    <span>{t("ui.309dd9bf415f")}</span>
+                    <KeyRound size={13} className="text-black dark:text-white shrink-0" />
+                    <span>API Key 凭据</span>
                   </div>
                   {apiKeyGroup ? (
                     <div className="mb-1 min-w-0">
                       <span
-                        className="inline-block max-w-full px-1.5 py-0.5 rounded-md border text-[10px] font-medium leading-snug break-words bg-blue-50 text-blue-600 border-blue-200/80 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/25"
-                        title={t("ui.383f5c817104", { v0: apiKeyGroup })}
+                        className="inline-block max-w-full px-1.5 py-0.5 rounded-md border text-[10px] font-medium leading-snug break-words bg-neutral-100 text-black border-neutral-200/80 dark:bg-white/10 dark:text-white dark:border-white/20"
+                        title={`所属分组：${apiKeyGroup}`}
                       >
                         {apiKeyGroup}
                       </span>
                     </div>
                   ) : null}
                   <div className="text-xs font-mono font-medium text-slate-800 dark:text-gray-200 truncate">
-                    {keySummary || t("ui.63595e95b708")}
+                    {keySummary || "未配置"}
                   </div>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5">
                   <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-                    <Cpu size={13} className="text-blue-500" />
-                    <span>{t("ui.d32ee83a42bf")}</span>
+                    <Cpu size={13} className="text-black dark:text-white" />
+                    <span>当前测试模型</span>
                   </div>
-                  <div className="text-xs font-mono font-medium text-blue-600 dark:text-blue-400 truncate">
-                    {model || t("ui.63595e95b708")}
+                  <div
+                    className={cn(
+                      "text-xs font-mono font-medium truncate",
+                      modelIsClaude
+                        ? "text-red-600 dark:text-red-400"
+                        : "text-black dark:text-white",
+                    )}
+                    title={model}
+                  >
+                    {model || "未配置"}
                   </div>
                 </div>
               </div>
+
+              {modelIsClaude && (
+                <div
+                  role="alert"
+                  className="mt-4 p-3 rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 text-xs text-red-700 dark:text-red-300"
+                >
+                  {`当前配置的模型「${model}」是 Claude 模型。${CLAUDE_MODEL_IN_CODEX_MESSAGE}。请点击下方「重新配置向导」更换模型。`}
+                </div>
+              )}
 
               <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-white/5">
                 <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/70 border border-slate-200/80 dark:bg-white/[0.03] dark:border-white/5 text-xs text-slate-500 dark:text-gray-400">
                   <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 flex-shrink-0" />
                   <span className="leading-relaxed">
-                    {t("ui.a96c67cef013")}
+                    ChatGPT
+                    会在每次启动时自动加载此配置文件。如需调整参数可点击下方「重新配置」。
                   </span>
                 </div>
               </div>
             </SpotlightCard>
 
+            {/* 实时通道分组健康监控面板（概览模式直接呈现） */}
+            <ChannelGroupMonitor
+              toolName="ChatGPT"
+              toolId="chatgpt"
+              accentColor="blue"
+              hasConfiguredKey={Boolean(apiKey?.trim())}
+              configuredKey={apiKey}
+              currentGroupName={apiKeyGroup}
+            />
           </div>
         ) : (
           /* ── 步骤化引导视图 ── */
@@ -365,43 +413,43 @@ export function ChatGPTPanel() {
             >
               {currentStep === 0 && (
                 <SpotlightCard
-                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm"
-                  spotlightColor="rgba(59, 130, 246, 0.12)"
+                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+                  spotlightColor="rgba(255, 255, 255, 0.08)"
                 >
                   <div className="flex items-center justify-between mb-3 flex-shrink-0">
                     <Label className="text-xs font-semibold text-slate-800 dark:text-gray-200 flex items-center gap-2">
-                      <Server size={14} className="text-blue-500" />
-                      {t("ui.7f63cd1d81db")}
+                      <Server size={14} className="text-black dark:text-white" />
+                      API 服务网关节点
                     </Label>
                     <span className="text-[11px] text-slate-400 dark:text-gray-500">
-                      {t("message.258702ee60a5", { v0: TOTAL_STEPS })}
+                      第 1 步 / 共 {TOTAL_STEPS} 步
                     </span>
                   </div>
                   <NodeCardSelector
                     value={url}
                     onChange={setUrl}
-                    accentColor="blue"
                   />
                   <p className="mt-3 text-[11px] text-slate-500 dark:text-gray-400">
-                    {t("ui.add04100ad06")}
+                    请选择目标 API 路由节点，支持 Nez Api
+                    官方高速线路与备用加速节点。
                   </p>
                 </SpotlightCard>
               )}
 
               {currentStep === 1 && (
                 <SpotlightCard
-                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm"
-                  spotlightColor="rgba(59, 130, 246, 0.12)"
+                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+                  spotlightColor="rgba(255, 255, 255, 0.08)"
                 >
                   <ApiKeyInput
                     title="OpenAI API Key"
-                    badgeText={t("ui.8da07705aba6")}
+                    badgeText="环境变量"
                     value={apiKey}
+                    destinationUrl={url}
                     onChange={setApiKey}
-                    placeholder={t("ui.3344038c0765")}
+                    placeholder="sk-... (填入 Nez Api 密钥)"
                     envVarName="CUSTOM_OPENAI_API_KEY"
-                    accentColor="blue"
-                    toolName="ChatGPT (Codex)"
+                    toolName="ChatGPT"
                     toolId="chatgpt"
                     onBoundTokenChange={onBoundTokenChange}
                   />
@@ -410,38 +458,48 @@ export function ChatGPTPanel() {
 
               {currentStep === 2 && (
                 <SpotlightCard
-                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm"
-                  spotlightColor="rgba(59, 130, 246, 0.12)"
+                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+                  spotlightColor="rgba(255, 255, 255, 0.08)"
                 >
                   <ModelInput
                     value={model}
                     onChange={setModel}
                     models={models}
-                    placeholder={t("ui.58d050403bbf")}
-                    id="codex-models"
+                    placeholder="选择或输入测试模型名称 (如 gpt-4o)"
+                    id="chatgpt-models"
                     onRefresh={() => void refreshModels()}
                     refreshing={refreshingModels}
-                    accentColor="blue"
                   />
 
-                  <div className="mt-4 p-3 rounded-xl bg-blue-50/60 dark:bg-blue-500/10 border border-blue-200/60 dark:border-blue-500/20 text-xs text-blue-700 dark:text-blue-300 flex items-start gap-2">
+                  {modelIsClaude && (
+                    <div
+                      role="alert"
+                      className="mt-3 p-3 rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 text-xs text-red-700 dark:text-red-300"
+                    >
+                      {CLAUDE_MODEL_IN_CODEX_MESSAGE}
+                    </div>
+                  )}
+
+                  <div className="mt-4 p-3 rounded-xl bg-neutral-100/60 dark:bg-white/5 border border-neutral-200/60 dark:border-white/10 text-xs text-neutral-800 dark:text-neutral-300 flex items-start gap-2">
                     <Sparkles size={14} className="flex-shrink-0 mt-0.5" />
-                    <span>{t("ui.dfe1f98a0bdd")}</span>
+                    <span>
+                      在此选定或输入的模型将作为 ChatGPT
+                      的默认会话模型，确认后才会写入配置。
+                    </span>
                   </div>
                 </SpotlightCard>
               )}
 
               {currentStep === 3 && (
                 <ConfigConfirmStep
-                  accentColor="blue"
-                  spotlightColor="rgba(59, 130, 246, 0.12)"
+                  spotlightColor="rgba(255, 255, 255, 0.08)"
                   totalSteps={TOTAL_STEPS}
                   confirmed={configConfirmed}
                   onConfirmedChange={setConfigConfirmed}
                   onEditStep={goToStep}
                   items={[
                     {
-                      label: t("ui.454da0d646d3"),
+                      label: "接入节点",
                       value: urlSummary || url,
                       detail: url,
                       icon: <Server size={14} />,
@@ -449,14 +507,14 @@ export function ChatGPTPanel() {
                     },
                     {
                       label: "API Key",
-                      value: keySummary || t("ui.63595e95b708"),
+                      value: keySummary || "未配置",
                       badge: apiKeyGroup || undefined,
                       icon: <KeyRound size={14} />,
                       stepIndex: 1,
                     },
                     {
-                      label: t("ui.4e769dd289db"),
-                      value: model || t("ui.63595e95b708"),
+                      label: "选择模型",
+                      value: model || "未配置",
                       icon: <Cpu size={14} />,
                       stepIndex: 2,
                     },
@@ -468,41 +526,35 @@ export function ChatGPTPanel() {
         )}
       </div>
 
-      {/* ── 底部操作栏 ── */}
-      <div className="sticky bottom-4 z-20 mt-auto py-2.5 px-4 rounded-2xl bg-white dark:bg-[#0c0e18] border border-white/60 dark:border-white/10 shadow-sm dark:shadow-sm flex-shrink-0 transition-all">
+      {/* ── 底部操作栏 (苹果风毛玻璃悬浮 Dock 栏) ── */}
+      <div className="sticky bottom-0 z-20 mt-auto py-2.5 px-4 rounded-2xl bg-white/70 dark:bg-black/80 backdrop-blur-xl backdrop-saturate-150 border border-white/60 dark:border-white/10 shadow-[0_4px_24px_-2px_rgba(0,0,0,0.06),inset_0_1px_1px_0_rgba(255,255,255,0.7)] dark:shadow-[0_4px_24px_-2px_rgba(0,0,0,0.3),inset_0_1px_1px_0_rgba(255,255,255,0.08)] flex-shrink-0 transition-all">
         {showSummary ? (
-          <div className="workspace-summary-actions flex flex-wrap items-center justify-between gap-3">
-            {/* 左侧：辅助动作与状态指示 */}
-            <div className="flex min-w-0 flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={() => goToStep(0)}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white hover:bg-white text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs cursor-pointer"
-                title={t("ui.b0af77432854")}
-              >
-                <RefreshCw
-                  size={13}
-                  className="text-slate-500 dark:text-gray-400"
-                />
-                <span>{t("ui.0632c4ed79fa")}</span>
-              </button>
-              <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-gray-400 font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                <span>{t("ui.d515ef82750e")}</span>
-              </div>
-            </div>
-
-            {/* 右侧：主保存操作 */}
-            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={handleSave}
-                disabled={testModalOpen}
-                className="flex items-center justify-center gap-2 px-6 py-2.5 min-h-9 max-w-full min-w-[190px] rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white transition-colors shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <Save size={14} />
-                <span>{t("ui.4fefa113e582")}</span>
-              </button>
+          <div className="flex items-center justify-between gap-4">
+            <button
+              type="button"
+              onClick={() => goToStep(0)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white/60 hover:bg-white/90 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs backdrop-blur-xs cursor-pointer"
+              title="重新启动分步配置向导"
+            >
+              <RefreshCw
+                size={13}
+                className="text-slate-500 dark:text-gray-400"
+              />
+              <span>重新配置向导</span>
+            </button>
+            {/* 配置已生效：概览只读，修改请走配置向导 */}
+            <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-gray-400 font-medium">
+              <span
+                className={cn(
+                  "w-1.5 h-1.5 rounded-full",
+                  modelIsClaude ? "bg-red-500" : "bg-emerald-500",
+                )}
+              />
+              <span>
+                {modelIsClaude
+                  ? "当前模型不可用于 ChatGPT，请重新配置"
+                  : "ChatGPT 配置已生效 (config.toml)"}
+              </span>
             </div>
           </div>
         ) : (
@@ -513,17 +565,14 @@ export function ChatGPTPanel() {
                 <button
                   type="button"
                   onClick={handlePrev}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white hover:bg-white text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs cursor-pointer"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white/60 hover:bg-white/90 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs backdrop-blur-xs cursor-pointer"
                 >
                   <ChevronLeft size={14} />
-                  <span>{t("common.previous")}</span>
+                  <span>上一步</span>
                 </button>
               ) : null}
               <span className="text-[11px] text-slate-500 dark:text-gray-400 font-medium px-2">
-                {t("message.2b2fce0f7192", {
-                  v0: currentStep + 1,
-                  v1: TOTAL_STEPS,
-                })}
+                步骤 {currentStep + 1} / {TOTAL_STEPS}
               </span>
             </div>
 
@@ -532,10 +581,11 @@ export function ChatGPTPanel() {
               {configExists && (
                 <button
                   type="button"
-                  onClick={() => setShowSummary(true)}
+                  onClick={() => void load()}
                   className="text-xs text-slate-500 hover:text-slate-800 dark:text-gray-400 dark:hover:text-gray-200 px-3 py-2 rounded-lg transition-colors cursor-pointer"
+                  title="放弃未保存的修改并返回概览"
                 >
-                  {t("ui.13e491d46e85")}
+                  返回概览
                 </button>
               )}
 
@@ -543,25 +593,25 @@ export function ChatGPTPanel() {
                 <button
                   type="button"
                   onClick={handleNext}
-                  className="flex items-center gap-1.5 px-6 py-2 rounded-xl text-xs font-medium bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white transition-colors shadow-xs cursor-pointer"
+                  className="flex items-center gap-1.5 px-6 py-2 rounded-xl text-xs font-medium bg-black hover:bg-neutral-800 text-white dark:bg-white dark:hover:bg-neutral-200 dark:text-black transition-colors shadow-xs cursor-pointer"
                 >
-                  <span>{t("common.next")}</span>
+                  <span>下一步</span>
                   <ChevronRight size={14} />
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={handleSave}
-                  disabled={testModalOpen}
+                  disabled={testModalOpen || !configConfirmed || modelIsClaude}
                   className={cn(
-                    "flex items-center justify-center gap-1.5 px-6 py-2 min-w-[190px] rounded-xl text-xs font-semibold text-white transition-colors shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                    "flex items-center justify-center gap-1.5 px-6 py-2 min-w-[190px] rounded-xl text-xs font-semibold transition-colors shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                     configConfirmed
-                      ? "bg-blue-600 hover:bg-blue-700 active:bg-blue-800"
-                      : "bg-blue-600/80 hover:bg-blue-600",
+                      ? "bg-black hover:bg-neutral-800 text-white dark:bg-white dark:hover:bg-neutral-200 dark:text-black"
+                      : "bg-neutral-800 hover:bg-neutral-700 text-white dark:bg-neutral-200 dark:hover:bg-neutral-100 dark:text-black",
                   )}
                 >
                   <Save size={14} />
-                  <span>{t("ui.a3a33f2e4758")}</span>
+                  <span>确认并保存 ChatGPT 配置</span>
                 </button>
               )}
             </div>
@@ -572,7 +622,7 @@ export function ChatGPTPanel() {
       <TerminalTestModal
         open={testModalOpen}
         onClose={() => setTestModalOpen(false)}
-        type="codex"
+        type="chatgpt"
         url={url}
         apiKey={apiKey}
         model={model}

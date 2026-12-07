@@ -27,20 +27,35 @@ pub struct FetchedModel {
 
 #[derive(Deserialize)]
 struct ModelsResponse {
-    data: Option<Vec<FetchedModel>>,
+    data: Option<Vec<serde_json::Value>>,
+}
+
+/// 列表里的每一项：取 id / owned_by，顺便记下网关给出的上下文和输出上限
+/// （OpenRouter、LiteLLM、vLLM 等会返回；new-api 不返回时按模型名推断）。
+fn listed_model(item: serde_json::Value) -> Result<FetchedModel, String> {
+    let model = FetchedModel::deserialize(&item)
+        .map_err(|error| format!("Failed to parse response: {error}"))?;
+    crate::model_limits::remember_listed(&model.id, &item);
+    Ok(model)
 }
 
 pub async fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<FetchedModel>, String> {
-    fetch_models_for("codex", base_url, api_key).await
-}
-pub async fn fetch_models_for(
-    _agent: &str,
-    base_url: &str,
-    api_key: &str,
-) -> Result<Vec<FetchedModel>, String> {
-    crate::api_endpoints::require_builtin(base_url, api_key).await?;
-    let client=Client::builder().redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"client_error")?;
+    let client = Client::builder()
+        .redirect(crate::credential_policy::credentialed_redirect_policy())
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
     fetch_models_with_client(&client, base_url, api_key).await
+}
+
+fn assert_fetch_endpoint(base_url: &str, api_key: &str) -> Result<(), String> {
+    crate::credential_policy::validate_key_destination(
+        api_key,
+        base_url,
+        &crate::credential_policy::default_managed_origins(),
+        crate::credential_policy::loopback_http_allowed(),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 async fn fetch_models_with_client(
@@ -48,10 +63,28 @@ async fn fetch_models_with_client(
     base_url: &str,
     api_key: &str,
 ) -> Result<Vec<FetchedModel>, String> {
-    let candidates = model_endpoints(base_url)?;
     if api_key.is_empty() {
         return Err("API Key or request headers are required to fetch models".to_string());
     }
+    if api_key.contains(['\r', '\n']) {
+        return Err("API Key contains invalid control characters".to_string());
+    }
+    // Isolated unit tests use a loopback mock server; production requires the
+    // explicit loopback development flag through validate_key_destination.
+    if let Err(error) = assert_fetch_endpoint(base_url, api_key) {
+        if !(cfg!(test)
+            && error.contains("凭据来源未知")
+            && crate::credential_policy::parse_origin(base_url)
+                .map(|origin| {
+                    origin.scheme == "http"
+                        && crate::credential_policy::is_loopback_host(&origin.host)
+                })
+                .unwrap_or(false))
+        {
+            return Err(error);
+        }
+    }
+    let candidates = model_endpoints(base_url)?;
     let authorization = header::HeaderValue::from_str(&format!("Bearer {api_key}"))
         .map_err(|error| format!("Invalid API Key header value: {error}"))?;
     let mut last_error = None;
@@ -71,7 +104,12 @@ async fn fetch_models_with_client(
                 .json()
                 .await
                 .map_err(|error| format!("Failed to parse response: {error}"))?;
-            let mut models = payload.data.unwrap_or_default();
+            let mut models: Vec<FetchedModel> = payload
+                .data
+                .unwrap_or_default()
+                .into_iter()
+                .map(listed_model)
+                .collect::<Result<_, _>>()?;
             models.sort_by(|a, b| a.id.cmp(&b.id));
             return Ok(models);
         }
@@ -363,6 +401,20 @@ mod tests {
                 .unwrap_err();
             assert!(error.contains("API Key"));
         }
+    }
+
+    #[tokio::test]
+    async fn managed_key_rejects_unauthorized_destination() {
+        let managed_key = "sk-managed-test-model-fetch-01";
+        crate::credential_policy::register_managed_key(managed_key);
+        let error = fetch_models_with_client(
+            &client(),
+            "https://unauthorized-destination.com",
+            managed_key,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("受管 Key 不得发往未授权目标"));
     }
 
     #[test]

@@ -1,5 +1,3 @@
-import { BRAND } from "../lib/brand";
-import { t, useLocale } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import {
   X,
@@ -7,29 +5,20 @@ import {
   BookOpen,
   Key,
   Copy,
-  Check,
   ExternalLink,
-  Palette,
 } from "lucide-react";
 import { toast } from "sonner";
 import { openUrl } from "../lib/api";
-import {
-  OpenAIIcon,
-  ClaudeIcon,
-  WorkbuddyIcon,
-  AccioWorkIcon,
-} from "./BrandIcons";
-import { ThemeToggle } from "./ThemeToggle";
-import SegmentedTabs from "./ui/SegmentedTabs";
+import { OpenAIIcon, ClaudeIcon, WorkbuddyIcon, AccioWorkIcon } from "./BrandIcons";
+import { ButtonToLoaderToSuccess } from "./ui/ButtonToLoaderToSuccess";
 
 interface QuickToolsModalProps {
   open: boolean;
   onClose: () => void;
-  activeTab: "chatgpt" | "claude" | "workbuddy" | "acciowork";
+  activeTab: "chatgpt" | "claude" | "workbuddy" | "acciowork" | "cursor";
   currentUrl: string;
   currentKey: string;
   currentModel: string;
-  showKeys: () => void;
 }
 
 export function QuickToolsModal({
@@ -39,12 +28,9 @@ export function QuickToolsModal({
   currentUrl,
   currentKey,
   currentModel,
-  showKeys,
 }: QuickToolsModalProps) {
-  useLocale();
-  const [copiedCurl, setCopiedCurl] = useState(false);
   const [selectedProtocol, setSelectedProtocol] = useState<
-    "chatgpt" | "claude" | "workbuddy" | "acciowork"
+    "chatgpt" | "claude" | "workbuddy" | "acciowork" | "cursor"
   >(activeTab);
 
   useEffect(() => {
@@ -57,7 +43,7 @@ export function QuickToolsModal({
   const effectiveModel =
     currentModel ||
     (selectedProtocol === "claude"
-      ? "claude-3-7-sonnet-20250219"
+      ? "claude-sonnet-5-5"
       : selectedProtocol === "workbuddy"
         ? "gpt-5.6-sol"
         : selectedProtocol === "acciowork"
@@ -69,33 +55,18 @@ export function QuickToolsModal({
     selectedProtocol === "claude"
       ? `curl ${base}v1/messages \\\n  -H "Content-Type: application/json" \\\n  -H "x-api-key: ${effectiveKey}" \\\n  -H "anthropic-version: 2023-06-01" \\\n  -d '{\n    "model": "${effectiveModel}",\n    "max_tokens": 100,\n    "messages": [{"role": "user", "content": "Hi!"}]\n  }'`
       : selectedProtocol === "acciowork"
-        ? t("ui.99a13ecad32c", {
-            v0: base,
-            v1: effectiveKey,
-            v2: effectiveModel,
-          })
+        ? `# 1. 测试上游服务商 OpenAI 兼容接口\ncurl ${base}v1/chat/completions \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${effectiveKey}" \\\n  -d '{\n    "model": "${effectiveModel}",\n    "messages": [{"role": "user", "content": "Hi!"}]\n  }'\n\n# 2. 测试本地 Accio Work Bridge 伪造模型列表 (Bridge 运行状态下)\ncurl http://127.0.0.1:8787/api/llm/config/v2`
         : `curl ${base}v1/chat/completions \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${effectiveKey}" \\\n  -d '{\n    "model": "${effectiveModel}",\n    "messages": [{"role": "user", "content": "Hi!"}]\n  }'`;
 
-  const handleCopyCurl = async () => {
-    try {
-      await navigator.clipboard.writeText(curlCommand);
-      setCopiedCurl(true);
-      toast.success(t("ui.0d8629d8af9c"));
-      setTimeout(() => setCopiedCurl(false), 2000);
-    } catch {
-      toast.error(t("ui.f2c6b5167b9a"));
-    }
-  };
-
   return (
-    <div className="fixed inset-0 top-11 z-50 flex items-center justify-center p-4 bg-black/50 dark:bg-black/75 animate-fade-in">
-      <div className="quick-tools-dialog relative flex max-h-full min-h-0 w-full max-w-2xl flex-col rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121420] text-slate-800 dark:text-gray-200 shadow-2xl overflow-hidden animate-slide-up">
+    <div className="fixed inset-0 top-11 z-50 flex items-center justify-center p-4 bg-black/50 dark:bg-black/75 backdrop-blur-sm animate-fade-in">
+      <div className="relative w-full max-w-lg rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#121420] text-slate-800 dark:text-gray-200 shadow-2xl overflow-hidden animate-slide-up">
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#161927]">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#161927]">
           <div className="flex items-center gap-2">
             <Terminal size={17} className="text-blue-600 dark:text-blue-400" />
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-              {t("ui.3bcc1a392e35")}
+              工具箱与系统设置
             </h3>
           </div>
           <button
@@ -107,70 +78,92 @@ export function QuickToolsModal({
         </div>
 
         {/* Content */}
-        <div className="quick-tools-content min-h-0 p-5 space-y-4 overflow-y-auto">
-          {/* Section 0: Theme Switcher */}
+        <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+          {/* Section 1: cURL Test snippet */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-700 dark:text-gray-300 flex items-center gap-1.5">
-                <Palette size={14} className="text-blue-500" />
-                {t("ui.149791dc60fe")}
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-500 dark:text-gray-400">
-              {t("ui.9b1f0046c724")}
-            </p>
-            <ThemeToggle variant="pills" className="w-full justify-between" />
-          </div>
-
-          {/* Section 1: cURL Test snippet */}
-          <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-white/5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-gray-300">
                 <Terminal
                   size={13}
-                  className="shrink-0 text-emerald-600 dark:text-emerald-400"
+                  className="text-emerald-600 dark:text-emerald-400"
                 />
-                {t("ui.36b58db2710c")}
+                终端测试命令 (cURL)
               </span>
-              <button
-                type="button"
-                onClick={handleCopyCurl}
-                className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-700 hover:bg-slate-200 dark:border-white/10 dark:bg-white/5 dark:text-gray-300"
-              >
-                {copiedCurl ? <Check size={12} /> : <Copy size={12} />}
-                {copiedCurl ? t("ui.e381a5763d5f") : t("ui.3ac2a7773b34")}
-              </button>
+              <div className="flex items-center gap-1.5">
+                <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedProtocol("chatgpt")}
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                      selectedProtocol === "chatgpt"
+                        ? "bg-blue-600 text-white shadow-2xs"
+                        : "text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white"
+                    }`}
+                  >
+                    <OpenAIIcon size={11} />
+                    OpenAI
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedProtocol("claude")}
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                      selectedProtocol === "claude"
+                        ? "bg-purple-600 text-white shadow-2xs"
+                        : "text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white"
+                    }`}
+                  >
+                    <ClaudeIcon size={11} />
+                    Claude
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedProtocol("workbuddy")}
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                      selectedProtocol === "workbuddy"
+                        ? "bg-emerald-600 text-white shadow-2xs"
+                        : "text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white"
+                    }`}
+                  >
+                    <WorkbuddyIcon size={11} />
+                    WorkBuddy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedProtocol("acciowork")}
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                      selectedProtocol === "acciowork"
+                        ? "bg-orange-600 text-white shadow-2xs"
+                        : "text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white"
+                    }`}
+                  >
+                    <AccioWorkIcon size={11} />
+                    Accio Work
+                  </button>
+                </div>
+                <ButtonToLoaderToSuccess
+                  accent="blue"
+                  className="px-2 py-1 min-w-[75px] rounded text-[11px] font-medium"
+                  idleLabel={
+                    <>
+                      <Copy size={12} />
+                      <span>复制命令</span>
+                    </>
+                  }
+                  successLabel="已复制"
+                  resetAfterMs={1800}
+                  holdMs={500}
+                  onAction={async () => {
+                    try {
+                      await navigator.clipboard.writeText(curlCommand);
+                      toast.success("已复制 cURL 测试脚本");
+                    } catch (err) {
+                      toast.error("复制失败，请手动选取复制");
+                      throw err;
+                    }
+                  }}
+                />
+              </div>
             </div>
-            <SegmentedTabs
-              label={t("ui.36b58db2710c")}
-              value={selectedProtocol}
-              change={(id) =>
-                setSelectedProtocol(id as typeof selectedProtocol)
-              }
-              className="w-full"
-              tabs={[
-                {
-                  id: "chatgpt",
-                  label: "OpenAI",
-                  icon: <OpenAIIcon size={13} />,
-                },
-                {
-                  id: "claude",
-                  label: "Claude",
-                  icon: <ClaudeIcon size={13} />,
-                },
-                {
-                  id: "workbuddy",
-                  label: "WorkBuddy",
-                  icon: <WorkbuddyIcon size={13} />,
-                },
-                {
-                  id: "acciowork",
-                  label: "Accio Work",
-                  icon: <AccioWorkIcon size={13} />,
-                },
-              ]}
-            />
             <pre className="p-3 rounded-xl bg-slate-100 dark:bg-black/60 border border-slate-200 dark:border-white/5 font-mono text-[11px] text-slate-800 dark:text-gray-300 overflow-x-auto leading-relaxed">
               {curlCommand}
             </pre>
@@ -180,17 +173,17 @@ export function QuickToolsModal({
           <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-white/5">
             <span className="text-xs font-semibold text-slate-700 dark:text-gray-300 flex items-center gap-1.5">
               <Key size={13} className="text-amber-600 dark:text-amber-400" />
-              {t("ui.62184aa07a21")}
+              环境变量与配置说明
             </span>
-            <div className="text-xs text-slate-600 dark:text-gray-400 space-y-2 break-words [overflow-wrap:anywhere] bg-slate-50 dark:bg-[#161928]/60 p-3 rounded-xl border border-slate-200 dark:border-white/5">
+            <div className="text-xs text-slate-600 dark:text-gray-400 space-y-2 bg-slate-50 dark:bg-[#161928]/60 p-3 rounded-xl border border-slate-200 dark:border-white/5">
               <p>
                 •{" "}
                 <strong className="text-slate-800 dark:text-gray-200">
-                  ChatGPT (Codex)
+                  ChatGPT
                 </strong>
-                {t("ui.3014aa624f08")}{" "}
+                : API Key 与对应网关地址一起保存在当前用户的私有配置文件{" "}
                 <code className="text-blue-600 dark:text-blue-300 font-mono font-medium">
-                  CUSTOM_OPENAI_API_KEY
+                  ~/.codex/config.toml
                 </code>
                 。
               </p>
@@ -199,26 +192,32 @@ export function QuickToolsModal({
                 <strong className="text-slate-800 dark:text-gray-200">
                   Claude Code
                 </strong>
-                {t("ui.75eac9eecfe1")}{" "}
+                : API Key 会保存在用户目录下的{" "}
                 <code className="text-amber-600 dark:text-amber-300 font-mono font-medium">
                   ~/.claude/settings.json
                 </code>{" "}
-                {t("ui.65fb8b0d84e8")}
-                <code className="font-mono">env.ANTHROPIC_AUTH_TOKEN</code>。
+                中的 <code className="font-mono">env.ANTHROPIC_AUTH_TOKEN</code>
+                。
               </p>
               <p>
                 •{" "}
                 <strong className="text-slate-800 dark:text-gray-200">
                   WorkBuddy
                 </strong>
-                {t("ui.6606e6d868f8")}{" "}
+                : 自定义服务商模型配置保存在用户目录下的{" "}
                 <code className="text-emerald-600 dark:text-emerald-300 font-mono font-medium">
                   ~/.workbuddy/models.json
+                </code>{" "}
+                (同时自动双向兼容{" "}
+                <code className="text-emerald-600 dark:text-emerald-300 font-mono font-medium">
+                  ~/.workbuddy-ai/models.json
                 </code>
-                {t("ui.dc47ea7fc2a0")}
+                )，API Key
+                仅以明文形式直接保存在配置文件中（无需注入系统环境变量），支持客户端内部实时热重载。
               </p>
               <p className="text-slate-400 dark:text-gray-500 text-[11px]">
-                {t("ui.9f865e4a8ee1")}
+                提示：修改配置后，可通过应用与路径管理或主界面一键重启对应的客户端或
+                CLI 重新加载新配置。
               </p>
             </div>
           </div>
@@ -230,50 +229,55 @@ export function QuickToolsModal({
                 size={13}
                 className="text-purple-600 dark:text-purple-400"
               />
-              {t("ui.53297f595ad5")}
+              快速入口
             </span>
             <div className="grid grid-cols-2 gap-2">
               <a
-                href={BRAND.siteUrl}
+                href="https://ne.aineapi.com"
                 onClick={(e) => {
                   e.preventDefault();
-                  void openUrl(BRAND.siteUrl);
+                  void openUrl("https://ne.aineapi.com");
                 }}
                 target="_blank"
                 rel="noreferrer"
-                title={t("ui.50f99ade30b4")}
+                title="在默认浏览器中打开 Nez Api 官方网站 (https://ne.aineapi.com)"
                 className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-white/[0.03] dark:hover:bg-white/[0.07] border border-slate-200 dark:border-white/5 text-xs text-slate-700 dark:text-gray-300 hover:text-slate-900 dark:hover:text-white transition-all active:scale-[0.98] cursor-pointer"
               >
-                <span>{t("ui.6cdd5c193a70")}</span>
+                <span>Nez Api 官方网站</span>
                 <ExternalLink
                   size={12}
                   className="text-slate-400 dark:text-gray-500"
                 />
               </a>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  showKeys();
+              <a
+                href="https://ne.aineapi.com"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openUrl("https://ne.aineapi.com");
                 }}
-                title={t("ui.abaf5ad85cd6")}
+                target="_blank"
+                rel="noreferrer"
+                title="在默认浏览器中打开 TaijiAI 备用专线 (https://ne.aineapi.com)"
                 className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-white/[0.03] dark:hover:bg-white/[0.07] border border-slate-200 dark:border-white/5 text-xs text-slate-700 dark:text-gray-300 hover:text-slate-900 dark:hover:text-white transition-all active:scale-[0.98] cursor-pointer"
               >
-                <span>{t("ui.d1a5f199dbfd")}</span>
-                <Key size={12} className="text-slate-400 dark:text-gray-500" />
-              </button>
+                <span>TaijiAI 备用专线</span>
+                <ExternalLink
+                  size={12}
+                  className="text-slate-400 dark:text-gray-500"
+                />
+              </a>
             </div>
           </div>
         </div>
 
         {/* Footer */}
-        <div className="shrink-0 px-5 py-3 border-t border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#141724] flex justify-end">
+        <div className="px-5 py-3 border-t border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#141724] flex justify-end">
           <button
             type="button"
             onClick={onClose}
             className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-medium text-white transition-colors shadow-sm"
           >
-            {t("ui.33246f6a5e5b")}
+            完成
           </button>
         </div>
       </div>

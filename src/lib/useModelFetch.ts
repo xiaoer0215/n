@@ -1,4 +1,3 @@
-import { t } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FetchedModel } from "../types";
@@ -6,19 +5,21 @@ import type { FetchedModel } from "../types";
 function showFetchModelsError(error: unknown) {
   const message = String(error);
   if (message.includes("HTTP 401") || message.includes("HTTP 403")) {
-    toast.error(t("ui.96e17498e735"));
+    toast.error("API Key 无效或无权限");
   } else if (
     message.includes("All candidates failed") ||
     message.includes("HTTP 404") ||
     message.includes("HTTP 405")
   ) {
-    toast.error(t("ui.56b7eb3743c2"));
+    toast.error(
+      "未找到可用的模型列表端点，请检查 Base URL 或确认供应商是否开放该接口",
+    );
   } else if (message.includes("timeout") || message.includes("timed out")) {
-    toast.error(t("ui.0bbe0ca16290"));
+    toast.error("请求超时，请检查网络连接");
   } else if (message.includes("Failed to parse")) {
-    toast.error(t("ui.4d1f0f743b44"));
+    toast.error("该供应商不支持获取模型列表");
   } else {
-    toast.error(t("ui.ec8760e5ee7d"));
+    toast.error("获取模型列表失败");
   }
 }
 
@@ -26,7 +27,6 @@ export function useModelFetch(
   url: string,
   apiKey: string,
   fetchModels: (url: string, apiKey: string) => Promise<FetchedModel[]>,
-  storedCredential?: { present: boolean; identity: string },
 ) {
   const [models, setModels] = useState<FetchedModel[]>([]);
   const [refreshingModels, setRefreshingModels] = useState(false);
@@ -41,19 +41,18 @@ export function useModelFetch(
       // Ignore results from a previous endpoint, credential, or unmounted panel.
       requestSequence.current += 1;
     };
-  }, [url, apiKey, storedCredential?.present, storedCredential?.identity]);
+  }, [url, apiKey]);
 
   const refreshModels = async () => {
     const baseUrl = url.trim();
     const key = apiKey.trim();
-    const hasCredential = Boolean(key || storedCredential?.present);
-    if (!baseUrl || !hasCredential) {
+    if (!baseUrl || !key) {
       toast.error(
-        !baseUrl && !hasCredential
-          ? t("ui.131d43662db5")
-          : !hasCredential
-            ? t("ui.4e05b066d017")
-            : t("ui.958bf63a8015"),
+        !baseUrl && !key
+          ? "请先填写 API 端点和 API Key"
+          : !key
+            ? "请先填写 API Key"
+            : "请先填写 API 端点",
       );
       return;
     }
@@ -66,9 +65,9 @@ export function useModelFetch(
       if (sequence !== requestSequence.current) return;
       setModels(fetched);
       if (fetched.length === 0) {
-        toast.info(t("ui.e26057a9b09c"));
+        toast.info("未找到可用模型");
       } else {
-        toast.success(t("ui.a932bbe1e25c", { v0: fetched.length }));
+        toast.success(`获取到 ${fetched.length} 个模型`);
       }
     } catch (error) {
       if (sequence === requestSequence.current) showFetchModelsError(error);

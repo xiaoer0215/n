@@ -30,7 +30,7 @@ export const BrandLogo: React.FC<{
 };
 
 /**
- * OpenAI / ChatGPT / Codex 官方图标
+ * OpenAI / ChatGPT 官方图标
  * 参考自 cc-switch (https://github.com/farion1231/cc-switch.git)
  */
 export const OpenAIIcon: React.FC<BrandIconProps> = ({
@@ -55,7 +55,6 @@ export const OpenAIIcon: React.FC<BrandIconProps> = ({
 };
 
 export const ChatGPTIcon = OpenAIIcon;
-export const CodexIcon = OpenAIIcon;
 
 export const CLAUDE_BRAND_COLOR = "#D97757";
 
@@ -148,3 +147,199 @@ export const AccioWorkIcon: React.FC<
     </svg>
   );
 };
+
+export const CURSOR_BRAND_COLOR = "#000000";
+
+/**
+ * Cursor IDE 官方等轴立方体品牌图标
+ */
+export const CursorIcon: React.FC<
+  BrandIconProps & { useOfficialColor?: boolean }
+> = ({ size = 16, className = "", color, useOfficialColor = false }) => {
+  const iconStroke = color || (useOfficialColor ? CURSOR_BRAND_COLOR : "currentColor");
+
+  return (
+    <svg
+      height={size}
+      width={size}
+      className={cn("flex-shrink-0 transition-colors", className)}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={iconStroke}
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <title>Cursor</title>
+      <path d="M12 2L3 7.2v9.6L12 22l9-5.2V7.2L12 2z" />
+      <path d="M12 12L3 7.2" />
+      <path d="M12 12l9-4.8" />
+      <path d="M12 12v10" />
+    </svg>
+  );
+};
+
+export const DSH_BRAND_COLOR = "#4D6BFE";
+
+/**
+ * DeepSeek Harness 图标（AI Helper 自绘：线框挽具环 + 中心节点，非官方商标）
+ */
+export const DeepSeekHarnessIcon: React.FC<
+  BrandIconProps & { useOfficialColor?: boolean }
+> = ({ size = 16, className = "", color, useOfficialColor = false }) => {
+  const iconStroke = color || (useOfficialColor ? DSH_BRAND_COLOR : "currentColor");
+
+  return (
+    <svg
+      height={size}
+      width={size}
+      className={cn("flex-shrink-0 transition-colors", className)}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={iconStroke}
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <title>DeepSeek Harness</title>
+      <rect x="3" y="3" width="18" height="18" rx="5" />
+      <path d="M7.5 9h9" />
+      <path d="M7.5 15h9" />
+      <path d="M9.5 6.5v11" />
+      <path d="M14.5 6.5v11" />
+      <circle cx="12" cy="12" r="1.2" fill={iconStroke} stroke="none" />
+    </svg>
+  );
+};
+
+/**
+ * Google Gemini 品牌图标 (四芒彩虹星)
+ */
+export const GeminiIcon: React.FC<
+  BrandIconProps & { useMultiColor?: boolean }
+> = ({ size = 16, className = "", color, useMultiColor = true }) => {
+  return (
+    <svg
+      height={size}
+      width={size}
+      className={cn("flex-shrink-0 transition-colors", className)}
+      viewBox="0 0 24 24"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <title>Gemini</title>
+      <defs>
+        <linearGradient id="geminiGrad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#1E88E5" />
+          <stop offset="35%" stopColor="#7E57C2" />
+          <stop offset="70%" stopColor="#E91E63" />
+          <stop offset="100%" stopColor="#FF7043" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M12 2C12 7.523 7.523 12 2 12C7.523 12 12 16.477 12 22C12 16.477 16.477 12 22 12C16.477 12 12 7.523 12 2Z"
+        fill={useMultiColor ? "url(#geminiGrad)" : color || "currentColor"}
+      />
+    </svg>
+  );
+};
+
+/**
+ * xAI Grok 品牌图标 (斜切圆环)
+ */
+export const GrokIcon: React.FC<BrandIconProps> = ({
+  size = 16,
+  className = "",
+  color,
+}) => {
+  return (
+    <svg
+      height={size}
+      width={size}
+      className={cn("flex-shrink-0 transition-colors", className)}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={color || "currentColor"}
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <title>Grok</title>
+      <circle cx="12" cy="12" r="9" />
+      <line x1="5.6" y1="18.4" x2="18.4" y2="5.6" />
+    </svg>
+  );
+};
+
+/**
+ * Open Code 开源 AI 编程 Agent 图标 (极简窗格)
+ */
+export const OpenCodeIcon: React.FC<BrandIconProps> = ({
+  size = 16,
+  className = "",
+  color,
+}) => {
+  return (
+    <svg
+      height={size}
+      width={size}
+      className={cn("flex-shrink-0 transition-colors", className)}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={color || "currentColor"}
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <title>Open Code</title>
+      <rect x="4" y="3" width="16" height="18" rx="3.5" />
+      <path d="M9 8h6" />
+      <path d="M8.5 12.5l2.5 2.5-2.5 2.5" />
+    </svg>
+  );
+};
+
+/**
+ * Claude Code 命令行 CLI 图标 (含终端提示符角标)
+ */
+export const ClaudeCliIcon: React.FC<BrandIconProps> = (props) => {
+  return (
+    <div className="relative inline-flex items-center justify-center">
+      <ClaudeIcon {...props} useOfficialColor />
+      <span className="absolute -bottom-1 -right-1 text-[8px] font-mono font-black text-slate-800 dark:text-slate-200">
+        &gt;_
+      </span>
+    </div>
+  );
+};
+
+/**
+ * Claude Code 桌面客户端图标 (保留兼容)
+ */
+export const ClaudeDesktopIcon: React.FC<BrandIconProps> = (props) => {
+  return (
+    <div className="relative inline-flex items-center justify-center">
+      <ClaudeIcon {...props} useOfficialColor />
+      <span className="absolute -bottom-1 -right-1.5 w-2.5 h-2 rounded-[2px] border border-slate-700 dark:border-slate-300 bg-white dark:bg-black" />
+    </div>
+  );
+};
+
+/**
+ * ChatGPT 桌面客户端图标 (含桌面屏幕角标)
+ */
+export const ChatGPTDesktopIcon: React.FC<BrandIconProps> = (props) => {
+  return (
+    <div className="relative inline-flex items-center justify-center">
+      <OpenAIIcon {...props} />
+      <span className="absolute -bottom-1 -right-1.5 w-2.5 h-2 rounded-[2px] border border-slate-700 dark:border-slate-300 bg-white dark:bg-black" />
+    </div>
+  );
+};
+
+
+

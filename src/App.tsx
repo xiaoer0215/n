@@ -1,6 +1,5 @@
-import { APP_VERSION, BRAND } from "./lib/brand";
-import { t, useLocale } from "./lib/i18n";
-import { useEffect, useRef, useState } from "react";
+import { PRESET_URLS as brandNodes } from "./types";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Toaster, toast } from "sonner";
 import {
   Minus,
@@ -10,115 +9,56 @@ import {
   Loader2,
   RefreshCw,
   ShieldCheck,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Settings,
+  User,
+  Radio,
+  MessageSquare,
+  SlidersHorizontal,
+  Bell,
+  Clock,
+  Users,
+  Cast,
+  HelpCircle,
+  Sparkles,
 } from "lucide-react";
+import * as Popover from "@radix-ui/react-popover";
 import { motion, AnimatePresence } from "motion/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
-import ConfigChangeNotice from "./components/ConfigChangeNotice";
-import { IconButton } from "./components/ui/IconButton";
+import { BuildBadge } from "./components/BuildBadge";
 import { BrandLogo } from "./components/BrandIcons";
-import { ChatGPTPanel } from "./components/ChatGPTPanel";
-import { ClaudePanel } from "./components/ClaudePanel";
-import { WorkbuddyPanel } from "./components/WorkbuddyPanel";
-import { AccioWorkPanel } from "./components/AccioWorkPanel";
-import { AppPathsPanel } from "./components/AppPathsPanel";
+import { WorkspaceView } from "./components/views/WorkspaceView";
+import { AnnouncementModal, LATEST_ANNOUNCEMENT_ID } from "./components/AnnouncementModal";
 import { QuickToolsModal } from "./components/QuickToolsModal";
+import { FeedbackModal } from "./components/FeedbackModal";
+import { CommunityModal, COMMUNITY_DISMISSED_KEY } from "./components/CommunityModal";
+import { useCommunityChannels } from "./lib/communityConfig";
 import { InitializationModal } from "./components/InitializationModal";
 import { LoginModal } from "./components/auth/LoginModal";
 import { TokenSelectModal } from "./components/auth/TokenSelectModal";
-import AppSidebar, { type AppSection } from "./components/AppSidebar";
-import WorkspaceTabs from "./components/WorkspaceTabs";
-import WorkspaceToolSwitcher from "./components/WorkspaceToolSwitcher";
-import { readWorkspaceTool, workspaceUrl } from "./lib/workspace-navigation";
-import { needsSiteLogin } from "./lib/account-access";
-import TokenAccessDialog from "./components/TokenAccessDialog";
-import WebsiteImportDialog from "./components/WebsiteImportDialog";
-import ScrollToTop from "./components/ScrollToTop";
-import AccountOverview from "./components/AccountOverview";
-import ToolsOverview from "./components/ToolsOverview";
-import ToolIntegrationPanel from "./components/ToolIntegrationPanel";
-import TopupDialog from "./components/TopupDialog";
-import UsageLogsPanel from "./components/UsageLogsPanel";
-import WalletBillsPanel from "./components/WalletBillsPanel";
-import SecurityPanel from "./components/SecurityPanel";
-import TicketCenter from "./components/TicketCenter";
-import KeysPanel from "./components/KeysPanel";
-import SettingsPanel from "./components/SettingsPanel";
-import { getPreferences, usePreferences } from "./lib/preferences";
-import AnnouncementBell from "./components/AnnouncementBell";
+import { AccountBalanceCard } from "./components/AccountBalanceCard";
+import { UserAvatar } from "./components/account/UserAvatar";
 import { AuthProvider, useAuth } from "./lib/useAuth";
+import { TooltipProvider } from "./components/ui/tooltip";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { useTheme } from "./components/theme-provider";
 import { AuroraBackground } from "./components/react-bits/AuroraBackground";
 import { cn } from "./lib/utils";
-import { TOOL_CATALOG_FALLBACK } from "./lib/tool-registry";
-import {
-  checkBobApiNetwork,
-  openUrl,
-  isTauri,
-  applyApiKeyToAgents,
-} from "./lib/api";
-import { isMac, modifierKey } from "./lib/platform";
+import { checkBobApiNetwork, openUrl, isTauri, exitApp } from "./lib/api";
+import { isMac } from "./lib/platform";
 import { ForceUpdateModal, useAppUpdater } from "./components/ForceUpdateModal";
-import type { UserInfo } from "./types";
+import { useSettings } from "./lib/useSettings";
+import type { MainNav, AgentTool, UserInfo } from "./types";
+import { dshBindingToolId, DSH_QUICK_MODEL } from "./lib/dshQuickPayload";
 
-type Tab =
-  | "chatgpt"
-  | "claude"
-  | "workbuddy"
-  | "acciowork"
-  | "paths"
-  | "claude_desktop"
-  | "gemini_cli"
-  | "grok_build"
-  | "opencode"
-  | "openclaw"
-  | "pi"
-  | "minimax_code"
-  | "kimi_code"
-  | "deepseek_harness"
-  | "antigravity"
-  | "copilot_cli"
-  | "codebuddy"
-  | "zcode"
-  | "usage"
-  | "wallet"
-  | "security"
-  | "tickets"
-  | "keys"
-  | "settings"
-  | "account"
-  | "tools";
+// 首页以外的页面点开时才加载，缩短启动时间
+const UsageLogsView = lazy(() => import("./components/views/UsageLogsView").then((m) => ({ default: m.UsageLogsView })));
+const UserCenterView = lazy(() => import("./components/views/UserCenterView").then((m) => ({ default: m.UserCenterView })));
+const ToolsEnvironmentView = lazy(() => import("./components/views/ToolsEnvironmentView").then((m) => ({ default: m.ToolsEnvironmentView })));
+const SkillsView = lazy(() => import("./components/views/SkillsView").then((m) => ({ default: m.SkillsView })));
+const SettingsView = lazy(() => import("./components/views/SettingsView").then((m) => ({ default: m.SettingsView })));
+
+
 type NetworkState = "checking" | "reachable" | "unreachable";
-const toolTabs = ["tools", "paths"] as const;
-const isToolsTab = (value: string) =>
-  (toolTabs as readonly string[]).includes(value);
-const integrationTabIds = TOOL_CATALOG_FALLBACK.filter(
-  (tool) =>
-    !["codex", "claude_code", "workbuddy", "acciowork"].includes(tool.id),
-).map((tool) => tool.id);
-const isIntegrationTab = (value: string) => integrationTabIds.includes(value);
-const isWorkspaceTab = (value: string) =>
-  [
-    "chatgpt",
-    "claude",
-    "workbuddy",
-    "acciowork",
-    ...integrationTabIds,
-  ].includes(value);
-const workspaceTabId: Record<string, string> = {
-  claude_code: "claude",
-  codex: "chatgpt",
-};
-const workspaceTabs = TOOL_CATALOG_FALLBACK.map((tool) => ({
-  id: workspaceTabId[tool.id] ?? tool.id,
-  toolId: tool.id,
-  label: tool.name,
-  capability: tool.capability,
-}));
 
 const mockWindow = {
   isMaximized: async () => false,
@@ -134,58 +74,76 @@ const mockWindow = {
 const appWindow = isTauri ? getCurrentWindow() : mockWindow;
 
 export default function App() {
-  useLocale();
   return (
     <AuthProvider>
-      <AppContent />
+      <TooltipProvider delayDuration={200}>
+        <AppContent />
+      </TooltipProvider>
     </AuthProvider>
   );
 }
 
 function AppContent() {
-  useLocale();
-  const [tab, setTab] = useState<Tab>(() => {
-    const selected = readWorkspaceTool(new URL(window.location.href), workspaceTabs);
-    if (selected) return selected.id as Tab;
-    const page = getPreferences().startPage;
-    return page === "workspace" ? "chatgpt" : page;
+  const { settings } = useSettings();
+
+  const [mainNav, setMainNav] = useState<MainNav>(() => {
+    const startup = settings.startupPage;
+    if (startup === ("models" as unknown) || startup === ("keys" as unknown)) {
+      return "workspace";
+    }
+    return startup || "workspace";
   });
-  const { preferences } = usePreferences();
-  const mainRef = useRef<HTMLElement>(null);
-  const isListPage =
-    tab === "usage" ||
-    tab === "wallet" ||
-    tab === "keys" ||
-    tab === "tickets";
-  const [lastAccountTab, setLastAccountTab] = useState<
-    "account" | "wallet" | "security"
-  >("account");
-  const [lastToolsTab, setLastToolsTab] = useState<Tab>("tools");
-  const section: AppSection =
-    tab === "keys"
-        ? "keys"
-        : tab === "usage"
-          ? "keys"
-          : tab === "tickets"
-            ? "tickets"
-            : tab === "settings"
-              ? "settings"
-              : tab === "account" || tab === "wallet" || tab === "security"
-                ? "account"
-                : isToolsTab(tab)
-                  ? "tools"
-                  : "workspace";
-  const [lastAgentTab, setLastAgentTab] = useState<
-    "chatgpt" | "claude" | "workbuddy" | "acciowork"
-  >("chatgpt");
-  const [lastWorkspaceTab, setLastWorkspaceTab] = useState<Tab>("chatgpt");
+
+  const [activeTool, setActiveTool] = useState<AgentTool>(() => {
+    const saved = localStorage.getItem("ai_helper_active_agent_tool");
+    return (saved as AgentTool) || "chatgpt";
+  });
+
   const [networkState, setNetworkState] = useState<NetworkState>("checking");
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [topupOpen, setTopupOpen] = useState(false);
-  const [usageToken, setUsageToken] = useState("");
   const [initModalOpen, setInitModalOpen] = useState(false);
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
+  const [qqGroupModalOpen, setQqGroupModalOpen] = useState(false);
+  const [announcementModalOpen, setAnnouncementModalOpen] = useState(false);
+  const [hasUnreadAnnouncement, setHasUnreadAnnouncement] = useState<boolean>(() => {
+    return localStorage.getItem("ai_helper_read_announcement_id") !== LATEST_ANNOUNCEMENT_ID;
+  });
+
+  const handleOpenAnnouncement = () => {
+    setAnnouncementModalOpen(true);
+    localStorage.setItem("ai_helper_read_announcement_id", LATEST_ANNOUNCEMENT_ID);
+    setHasUnreadAnnouncement(false);
+  };
+
+  const handleCloseAnnouncement = () => {
+    setAnnouncementModalOpen(false);
+    localStorage.setItem("ai_helper_read_announcement_id", LATEST_ANNOUNCEMENT_ID);
+    setHasUnreadAnnouncement(false);
+  };
+
+  // 社群渠道全部来自管理员后台；一个可显示的渠道都没有时，所有入口都不显示
+  const communityChannels = useCommunityChannels(qqGroupModalOpen);
+  const hasCommunity = communityChannels.length > 0;
+
+  // 弹窗打开期间渠道被后台全部关闭时，弹窗会因没有内容而不渲染；
+  // 同时把打开状态复位，避免渠道恢复后弹窗自己又冒出来
+  useEffect(() => {
+    if (!hasCommunity) setQqGroupModalOpen(false);
+  }, [hasCommunity]);
+
+  const handleOpenQqGroup = () => {
+    setQqGroupModalOpen(true);
+  };
+
+  const handleCloseQqGroup = () => {
+    setQqGroupModalOpen(false);
+    localStorage.setItem(COMMUNITY_DISMISSED_KEY, "true");
+  };
   const [appVersion, setAppVersion] = useState("...");
   const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === "dark";
+  const [helpMenuOpen, setHelpMenuOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
   const win = appWindow;
 
   const {
@@ -193,6 +151,7 @@ function AppContent() {
     isAuthReady,
     wallet,
     refreshWallet,
+    refreshState,
     loginModalOpen,
     setLoginModalOpen,
     tokenModalOpen,
@@ -207,83 +166,28 @@ function AppContent() {
     );
   });
 
-  const switchTab = (newTab: Tab) => {
-    if (needsSiteLogin(newTab) && !authState.is_logged_in) {
-      pendingAccountTab.current = newTab;
-      setLoginModalOpen(true);
-      return;
-    }
-    if (!isWorkspaceTab(newTab)) {
-      const url = workspaceUrl(new URL(window.location.href), null);
-      if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url);
-    }
-    setTab(newTab);
-    if (isWorkspaceTab(newTab)) setLastWorkspaceTab(newTab);
-    if (newTab === "account" || newTab === "wallet" || newTab === "security")
-      setLastAccountTab(newTab);
-    if (isToolsTab(newTab)) setLastToolsTab(newTab);
-    if (
-      newTab === "chatgpt" ||
-      newTab === "claude" ||
-      newTab === "workbuddy" ||
-      newTab === "acciowork"
-    ) {
-      setLastAgentTab(newTab);
-    }
+  // 当前已登录用户（is_logged_in 与 user 统一判断，避免头像与"未登录"文案不一致）
+  const currentUser = authState.is_logged_in ? authState.user : null;
+
+  // 侧边栏头像下方的短名称：纯数字账号（如手机号）只显示尾号，避免被截断成 "1..."
+  const sidebarUserLabel = (() => {
+    const user = currentUser;
+    if (!user) return "未登录";
+    const name = (user.display_name || user.username || "").trim();
+    if (/^\d{7,}$/.test(name)) return `尾号${name.slice(-4)}`;
+    return name || "我的";
+  })();
+
+  const handleSelectNav = (nav: MainNav) => {
+    setMainNav(nav);
   };
 
-  const navigateSection = (next: AppSection) => {
-    switchTab(
-      next === "workspace"
-        ? lastWorkspaceTab
-        : next === "account"
-            ? lastAccountTab
-            : next === "keys"
-              ? "keys"
-              : next === "tickets"
-                ? "tickets"
-                : next === "settings"
-                  ? "settings"
-                  : lastToolsTab,
-    );
+  const handleSelectTool = (tool: AgentTool) => {
+    setActiveTool(tool);
+    localStorage.setItem("ai_helper_active_agent_tool", tool);
   };
 
-  useEffect(() => {
-    mainRef.current?.scrollTo({ top: 0 });
-  }, [tab]);
 
-  // ── 侧边栏整体折叠与分组折叠状态持久化 ──
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
-    return localStorage.getItem("ai_helper_sidebar_collapsed") === "true";
-  });
-
-  const toggleSidebarCollapsed = () => {
-    setIsSidebarCollapsed((prev) => {
-      const next = !prev;
-      localStorage.setItem("ai_helper_sidebar_collapsed", String(next));
-      return next;
-    });
-  };
-
-  // 全局快捷键 Ctrl+B / Cmd+B 切换左侧栏收起/展开
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
-        const active = document.activeElement;
-        const isInput =
-          active &&
-          (active.tagName === "INPUT" ||
-            active.tagName === "TEXTAREA" ||
-            (active as HTMLElement).isContentEditable);
-        if (!isInput) {
-          e.preventDefault();
-          toggleSidebarCollapsed();
-        }
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
 
   const {
     phase: updatePhase,
@@ -293,7 +197,9 @@ function AppContent() {
     progressBytes: updateProgressBytes,
     totalBytes: updateTotalBytes,
     errorMessage: updateErrorMessage,
+    isManualChecking,
     isBootCheckComplete,
+    checkForUpdates,
     handleRetry: handleUpdateRetry,
     handleRestart: handleUpdateRestart,
     handleClose: handleUpdateClose,
@@ -352,28 +258,14 @@ function AppContent() {
     if (isTauri) {
       void getVersion()
         .then((v) => setAppVersion(v))
-        .catch(() => setAppVersion(APP_VERSION));
+        .catch(() => setAppVersion("1.0.72"));
     } else {
-      setAppVersion(APP_VERSION);
+      setAppVersion("1.0.72 (Web Preview)");
     }
   }, []);
 
-  const pendingAccountTab = useRef<Tab | null>(null);
-  const afterLoginTab = useRef<Tab | null>(null);
+  // ── 严格按序执行启动流水线：1. 检查更新 ➔ 2. 强制登录 ➔ 3. 环境初始化 ➔ 4. 就绪 ──
   useEffect(() => {
-    if (!isAuthReady) return;
-    if (!authState.is_logged_in) {
-      if (needsSiteLogin(tab)) setTab("chatgpt");
-      setTopupOpen(false);
-      setTokenModalOpen(false);
-    } else if (afterLoginTab.current) {
-      setTab(afterLoginTab.current);
-      afterLoginTab.current = null;
-    }
-  }, [isAuthReady, authState.is_logged_in, tab, setTokenModalOpen]);
-
-  useEffect(() => {
-    // 阶段 1：启动检查更新尚未结束，或正处于更新流程（下载中、安装中、就绪重启），严禁进入后续阶段
     if (!isBootCheckComplete) return;
     if (
       updatePhase === "downloading" ||
@@ -383,25 +275,28 @@ function AppContent() {
       setLoginModalOpen(false);
       setInitModalOpen(false);
       setTokenModalOpen(false);
+      setQqGroupModalOpen(false);
       return;
     }
 
-    // 阶段 1 已完成，若本地身份凭据校验尚未完成（如正在读取本地 session），等待其就绪以防界面闪烁
     if (!isAuthReady) return;
 
-    // Local environment setup does not need an account.
-    if (!isInitialized) {
-      setInitModalOpen(true);
+    // 强制登录：未登录（含退出登录、会话失效）时锁定在登录弹窗，登录成功后自动关闭
+    if (!authState.is_logged_in) {
+      setLoginModalOpen(true);
+      setInitModalOpen(false);
+      setTokenModalOpen(false);
       return;
     }
+    setLoginModalOpen(false);
 
-    // 阶段 4：已更新、已登录、已初始化，主工作区就绪
+    // 环境初始化向导不再自动弹出：新用户直接进入首页，在卡片上一键配置。
+    // 向导仍可从「检查电脑环境」手动打开。
   }, [
     isBootCheckComplete,
     updatePhase,
     isAuthReady,
     authState.is_logged_in,
-    isInitialized,
     setLoginModalOpen,
     setTokenModalOpen,
   ]);
@@ -416,8 +311,6 @@ function AppContent() {
   }, [isBootCheckComplete, handleUpdateClose]);
 
   const handleLoginSuccess = (user: UserInfo) => {
-    afterLoginTab.current = pendingAccountTab.current;
-    pendingAccountTab.current = null;
     onLoginSuccess(user);
   };
 
@@ -429,13 +322,38 @@ function AppContent() {
   };
 
   const handleInitClose = () => {
-    // 关闭时无论是否走完全部向导，都持久化标记已处理，防止后续重启重复弹窗打扰
     localStorage.setItem("ai_helper_init_completed", "true");
     setIsInitialized(true);
     setInitModalOpen(false);
   };
 
-  const isDark = resolvedTheme === "dark";
+  // 初始化完成后自动提示一次社群入口；用户关闭后写入 localStorage，不再自动弹出
+  useEffect(() => {
+    if (!isBootCheckComplete || !isAuthReady) return;
+    if (
+      updatePhase === "downloading" ||
+      updatePhase === "installing" ||
+      updatePhase === "ready"
+    ) {
+      return;
+    }
+    if (initModalOpen || !isInitialized) return;
+    // 后台没有可显示的渠道时不提示
+    if (!hasCommunity) return;
+    if (localStorage.getItem(COMMUNITY_DISMISSED_KEY) === "true") return;
+
+    const timer = window.setTimeout(() => {
+      setQqGroupModalOpen(true);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    isBootCheckComplete,
+    isAuthReady,
+    updatePhase,
+    initModalOpen,
+    isInitialized,
+    hasCommunity,
+  ]);
 
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
 
@@ -480,397 +398,562 @@ function AppContent() {
 
   return (
     <AuroraBackground
-      className="app-frame text-slate-800 dark:text-gray-200 transition-colors duration-200 h-screen w-screen overflow-hidden flex flex-col"
+      theme={
+        !settings.enableAurora
+          ? "chatgpt"
+          : mainNav === "workspace"
+            ? activeTool
+            : "chatgpt"
+      }
+      className="text-slate-800 dark:text-gray-200 transition-colors duration-200 h-screen w-screen overflow-hidden flex flex-col"
     >
-      {/* ── 顶部无缝桌面标题栏 (始终置顶 z-[100]，确保窗口控制随时可用) ── */}
-      <div
-        className="flex items-center justify-between h-11 px-3 border-b flex-shrink-0 z-[100] transition-colors duration-200 bg-white border-slate-200 dark:bg-[#090a0f] dark:border-white/10 select-none cursor-default"
-        data-tauri-drag-region
-        onDoubleClick={(e) => {
-          const target = e.target as HTMLElement;
-          if (
-            !target.closest("button") &&
-            !target.closest("input") &&
-            !target.closest("a")
-          ) {
-            void handleToggleMaximize();
-          }
-        }}
-      >
-        {/* 左侧：Logo + 标题与版本 + 侧边栏折叠收起开关 (macOS 预留红绿灯间距) */}
-        <div
-          className={cn("flex items-center gap-2", isMac() ? "pl-20" : "pl-1")}
-        >
-          <div className="flex items-center gap-2.5 pointer-events-none">
-            <BrandLogo size={22} className="w-[22px] h-[22px] drop-shadow-sm" />
-            <div className="flex items-center gap-2">
-              <div className="flex items-center gap-1 leading-none">
-                <span className="text-xs font-bold tracking-wider text-slate-900 dark:text-white">
-                  {BRAND.productName}
+      {/* ── 顶部透明沉浸式拖动栏 (Windows 标准窗口控制 + 右上角帮助/日夜切换) ── */}
+      <div className="w-full h-10 px-3.5 flex items-center justify-between flex-shrink-0 z-50 select-none cursor-default">
+        {/* 左侧：Windows 应用程序品牌标识 (macOS 原生使用左上角红绿灯) */}
+        <div className="flex items-center gap-2 pointer-events-auto">
+          {!isMac() ? (
+            <div className="flex items-center gap-2 select-none">
+              <BrandLogo size={18} className="w-[18px] h-[18px]" />
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-bold tracking-wide text-slate-800 dark:text-white">
+                  AI Helper
+                </span>
+                <span className="text-[10px] font-mono px-1 py-0.2 rounded bg-slate-100 dark:bg-white/10 text-slate-500 dark:text-gray-400 border border-slate-200/60 dark:border-white/10">
+                  v{appVersion}
                 </span>
               </div>
-              <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-100 text-slate-500 border border-slate-200 dark:bg-white/5 dark:text-gray-400 dark:border-white/10">
-                v{appVersion}
-              </span>
             </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={toggleSidebarCollapsed}
-            className="w-7 h-7 ml-1 flex items-center justify-center rounded-lg transition-colors hover:bg-slate-200/80 text-slate-500 hover:text-slate-800 dark:hover:bg-white/10 dark:text-gray-400 dark:hover:text-gray-200 cursor-pointer pointer-events-auto"
-            title={
-              isSidebarCollapsed
-                ? t("ui.a9051458ed5d", { v0: modifierKey() })
-                : t("ui.171d84045fb6", { v0: modifierKey() })
-            }
-          >
-            {isSidebarCollapsed ? (
-              <PanelLeftOpen size={14} />
-            ) : (
-              <PanelLeftClose size={14} />
-            )}
-          </button>
+          ) : (
+            <div className="pl-20" />
+          )}
         </div>
 
-        {/* 中间留白可拖动区域 */}
-        <div className="flex-1 h-full" data-tauri-drag-region />
+        {/* 中间自由拖拽区域 (双击切换窗口最大化/向下还原) */}
+        <div
+          className="flex-1 h-full cursor-default"
+          data-tauri-drag-region
+          onDoubleClick={() => void handleToggleMaximize()}
+        />
 
-        {/* 右侧：主题切换与窗口控制按钮 (包含明确的后台运行按钮) */}
-        <div className="flex items-center gap-1.5">
-          <AnnouncementBell
-            route={
-              tab === "keys"
-                ? "/keys"
-                : tab === "usage"
-                  ? "/usage-logs/common"
-                  : tab === "security"
-                      ? "/profile"
-                      : "/dashboard/overview"
-            }
-            enabled={
-              preferences.announcementPush &&
-              isAuthReady &&
-              authState.is_logged_in &&
-              !loginModalOpen &&
-              !topupOpen &&
-              !initModalOpen &&
-              !tokenModalOpen
-            }
-          />
+        {/* 右侧：帮助支持 Popover + 日夜主题切换 + Windows 窗口控制按钮 */}
+        <div className="flex items-center gap-1.5 pr-1 pointer-events-auto">
+          {/* 帮助中心快捷菜单 (含公告、售后群、反馈、更新、后台运行) */}
+          <Popover.Root open={helpMenuOpen} onOpenChange={setHelpMenuOpen}>
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-gray-400 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer relative"
+                title="帮助与常用支持"
+              >
+                <HelpCircle size={15} />
+                {hasUnreadAnnouncement && (
+                  <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-black" />
+                )}
+              </button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                side="bottom"
+                align="end"
+                sideOffset={8}
+                className="z-[110] w-52 p-2 rounded-2xl bg-white/95 dark:bg-neutral-900/95 backdrop-blur-xl border border-slate-200/90 dark:border-white/10 shadow-xl select-none"
+              >
+                <div className="px-2.5 py-1 text-[10px] font-bold text-slate-400 dark:text-gray-500 uppercase tracking-wider border-b border-slate-100 dark:border-white/5 mb-1 flex items-center justify-between">
+                  <span>帮助与服务</span>
+                  <span className="font-mono text-[9px]">v{appVersion}</span>
+                </div>
+                <div className="space-y-0.5 text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleOpenAnnouncement();
+                      setHelpMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer text-left"
+                  >
+                    <Bell size={14} className="text-amber-500" />
+                    <span>公告历史与版本日志</span>
+                  </button>
+                  {hasCommunity && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleOpenQqGroup();
+                        setHelpMenuOpen(false);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer text-left"
+                    >
+                      <Users size={14} className="text-sky-500" />
+                      <span>加入社群</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFeedbackModalOpen(true);
+                      setHelpMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer text-left"
+                  >
+                    <MessageSquare size={14} className="text-emerald-500" />
+                    <span>意见反馈与工单</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void checkForUpdates(true);
+                      setHelpMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer text-left"
+                  >
+                    <RefreshCw size={14} className="text-purple-500" />
+                    <span>检查软件版本更新</span>
+                  </button>
+                  <div className="h-[1px] bg-slate-100 dark:bg-white/5 my-1" />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setHelpMenuOpen(false);
+                      if (isTauri) {
+                        try {
+                          await win.hide();
+                        } catch {
+                          await win.close();
+                        }
+                      }
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer text-left"
+                  >
+                    <Radio size={14} className="text-indigo-500 animate-pulse" />
+                    <span>转入后台托盘运行</span>
+                  </button>
+                </div>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+
           <ThemeToggle />
 
-          <div className="h-3.5 w-[1px] bg-slate-200 dark:bg-white/10 mx-1" />
-
-          {/* 明确的“后台运行”按钮 (转入系统托盘常驻守护，无需快捷键) */}
-          <IconButton
-            label={t("settings.title")}
-            hint={t("settings.title")}
-            onClick={() => switchTab("settings")}
-            aria-pressed={section === "settings"}
-          >
-            <Settings size={16} />
-          </IconButton>
-
-          {/* Windows / Linux 专属窗口控制按钮 (macOS 采用左上角原生红绿灯) */}
+          {/* Windows / Linux 专属窗口控制三联键 (最小化、最大化/向下还原、关闭) */}
           {!isMac() && (
-            <>
-              {/* 最小化 */}
+            <div className="flex items-center gap-0.5 ml-1 pl-1.5 border-l border-slate-200/80 dark:border-white/10">
               <button
                 type="button"
                 onClick={() => win.minimize()}
-                className="w-7 h-7 flex items-center justify-center rounded-lg transition-colors hover:bg-slate-200/80 text-slate-500 hover:text-slate-800 dark:hover:bg-white/10 dark:text-gray-400 dark:hover:text-gray-200 cursor-pointer"
-                title={t("ui.8484c610b1f0")}
+                className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-slate-200/80 text-slate-500 hover:text-slate-800 dark:hover:bg-white/10 dark:text-gray-400 dark:hover:text-white transition-colors cursor-pointer"
+                title="最小化"
               >
                 <Minus size={13} />
               </button>
-              {/* 最大化/还原 */}
               <button
                 type="button"
                 onClick={() => void handleToggleMaximize()}
-                className="w-7 h-7 flex items-center justify-center rounded-lg transition-colors hover:bg-slate-200/80 text-slate-500 hover:text-slate-800 dark:hover:bg-white/10 dark:text-gray-400 dark:hover:text-gray-200 cursor-pointer"
-                title={
-                  isWindowMaximized
-                    ? t("ui.a3109a4c9a5c")
-                    : t("ui.da2d806e5ff9")
-                }
+                className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-slate-200/80 text-slate-500 hover:text-slate-800 dark:hover:bg-white/10 dark:text-gray-400 dark:hover:text-white transition-colors cursor-pointer"
+                title={isWindowMaximized ? "向下还原" : "最大化"}
               >
-                {isWindowMaximized ? (
-                  <Minimize2 size={13} />
-                ) : (
-                  <Maximize2 size={13} />
-                )}
+                {isWindowMaximized ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
               </button>
-              {/* 关闭/转入后台托盘守护 */}
               <button
                 type="button"
-                onClick={() => {
-                  void win.close().catch((err) => toast.error(String(err)));
+                onClick={async () => {
+                  try {
+                    if (isTauri) {
+                      if (!settings.minimizeToTray) {
+                        await exitApp();
+                        return;
+                      }
+                      toast.info("已最小化至后台托盘，Bridge 网关持续为您守护", {
+                        duration: 3500,
+                      });
+                      try {
+                        await win.hide();
+                      } catch (hideErr) {
+                        console.warn("win.hide() failed, fallback to win.close():", hideErr);
+                        await win.close();
+                      }
+                    } else {
+                      await win.close();
+                    }
+                  } catch (err) {
+                    console.error("Failed to close/hide window:", err);
+                  }
                 }}
-                className="w-7 h-7 flex items-center justify-center rounded-lg transition-colors hover:bg-red-500 hover:text-white text-slate-500 dark:hover:bg-red-500/90 dark:text-gray-400 dark:hover:text-white cursor-pointer"
-                title={t("ui.51daeffe4774")}
+                className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-red-500 hover:text-white text-slate-500 dark:text-gray-400 dark:hover:text-white transition-colors cursor-pointer"
+                title={
+                  settings.minimizeToTray
+                    ? "关闭窗口 (转入系统托盘保持后台常驻守护)"
+                    : "关闭并彻底退出 AI Helper"
+                }
               >
                 <X size={13} />
               </button>
-            </>
+            </div>
           )}
         </div>
       </div>
 
-      {/* ── 桌面主工作区双栏布局 (左侧边栏导航 + 右侧宽阔配置展台) ── */}
-      <div className="flex-1 min-h-0 flex flex-row overflow-hidden relative z-10 transition-all duration-300">
-        {/* ── 左侧边栏导航 (支持紧凑收起 rail 与完整展开双模式，以及分组手风琴折叠) ── */}
-        <AppSidebar
-          section={section}
-          collapsed={isSidebarCollapsed}
-          navigate={navigateSection}
-          username={
-            authState.user?.display_name || authState.user?.username || ""
-          }
-          balance={wallet?.quota_usd}
-          network={networkState}
-          checkNetwork={() => void checkNetwork()}
-          topup={() => authState.is_logged_in ? setTopupOpen(true) : setLoginModalOpen(true)}
-          version={appVersion}
-        />
+      {/* ── 桌面主工作区双栏布局 (左侧超窄微图标侧边栏 + 右侧主内容展台) ── */}
+      <div className="flex-1 min-h-0 flex flex-row overflow-hidden relative z-10">
+        {/* ── 左侧窄图标导航 (100% 对齐图一：宽度 ~82px，仅保留“接入”与“设备管理”及底部头像) ── */}
+        <aside className="w-[82px] flex-shrink-0 flex flex-col justify-between items-center py-2 px-2.5 select-none z-20">
+          {/* 上半部分：接入与设备管理导航键 */}
+          <div className="w-full flex flex-col items-center space-y-4 pt-1">
+            {/* 1. 接入按钮 (主工作台 Agent 矩阵) */}
+            <button
+              type="button"
+              onClick={() => handleSelectNav("workspace")}
+              className={cn(
+                "w-[58px] h-[58px] rounded-2xl flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer select-none",
+                mainNav === "workspace"
+                  ? "bg-white text-slate-900 shadow-[0_2px_12px_rgba(0,0,0,0.04)] dark:bg-white/15 dark:text-white"
+                  : "text-slate-400 hover:text-slate-700 hover:bg-white/40 dark:text-gray-400 dark:hover:text-white"
+              )}
+              title="接入 (一键配置与 Agent 矩阵)"
+            >
+              <div className="flex items-center justify-center">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <rect x="4" y="3" width="16" height="18" rx="4" />
+                  <path d="M13 7l-3 5h4l-2 5" fill="currentColor" stroke="none" />
+                </svg>
+              </div>
+              <span className="text-[11px] font-bold leading-none">接入</span>
+            </button>
 
-        {/* ── 右侧主工作台内容区 (占满右侧全部屏幕，作为唯一全局滚动条容器) ── */}
-        <main
-          ref={mainRef}
-          className={cn(
-            "app-main flex-1 min-w-0 min-h-0 h-full overflow-y-auto p-5 lg:p-6 xl:p-8 flex flex-col",
-            section === "workspace" && "workspace-main",
-            isListPage && "list-main",
-            section === "tools" && "tools-main",
-          )}
-        >
-          <div
-            className={cn(
-              "w-full flex-1 shrink-0 flex flex-col",
-              section === "workspace" || section === "tools" || isListPage
-                ? "pb-0"
-                : "pb-10",
-            )}
-          >
-            <ConfigChangeNotice agent={tab === "chatgpt" ? "codex" :
-              tab === "claude" || tab === "workbuddy" || tab === "acciowork" ? tab : null} />
-            {section === "account" && (
-              <WorkspaceTabs
-                label={t("nav.account")}
-                value={tab}
-                change={(id) => switchTab(id as Tab)}
-                tabs={[
-                  { id: "account", label: t("ui.ad6f5d8d21c8") },
-                  { id: "wallet", label: t("usage.billView") },
-                  { id: "security", label: t("ui.8bf435e8a8b5") },
-                ]}
-              />
-            )}
-            {section === "keys" && (
-              <WorkspaceTabs
-                label={t("nav.keys")}
-                value={tab}
-                change={(id) => switchTab(id as Tab)}
-                tabs={[
-                  { id: "keys", label: t("nav.keys") },
-                  { id: "usage", label: t("nav.usage") },
-                ]}
-              />
-            )}
-            {section === "tools" && (
-              <WorkspaceTabs
-                label={t("nav.tools")}
-                value={tab}
-                change={(id) => switchTab(id as Tab)}
-                tabs={[
-                  { id: "tools", label: t("ui.88ffbfb66113") },
-                  { id: "paths", label: t("ui.b06067a496d5") },
-                ]}
-              />
-            )}
-            <WorkspaceToolSwitcher
-              active={section === "workspace"}
-              label={t("ui.a0a470ec5a18")}
-              value={tab}
-              change={(id) => switchTab(id as Tab)}
-              tools={workspaceTabs}
+            {/* 2. 设备管理按钮 */}
+            <button
+              type="button"
+              onClick={() => handleSelectNav("tools")}
+              className={cn(
+                "w-[58px] h-[58px] rounded-2xl flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer select-none",
+                mainNav === "tools"
+                  ? "bg-white text-slate-900 shadow-[0_2px_12px_rgba(0,0,0,0.04)] dark:bg-white/15 dark:text-white"
+                  : "text-slate-400 hover:text-slate-700 hover:bg-white/40 dark:text-gray-400 dark:hover:text-white"
+              )}
+              title="设备管理 (环境检测与应用管理)"
             >
-            <AnimatePresence
-              mode="wait"
-              onExitComplete={() => mainRef.current?.scrollTo({ top: 0 })}
+              <div className="flex items-center justify-center">
+                <Cast size={19} />
+              </div>
+              <span className="text-[11px] font-medium leading-none">设备管理</span>
+            </button>
+
+            {/* 3. 技能广场按钮 */}
+            <button
+              type="button"
+              onClick={() => handleSelectNav("skills")}
+              className={cn(
+                "w-[58px] h-[58px] rounded-2xl flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer select-none",
+                mainNav === "skills"
+                  ? "bg-white text-slate-900 shadow-[0_2px_12px_rgba(0,0,0,0.04)] dark:bg-white/15 dark:text-white"
+                  : "text-slate-400 hover:text-slate-700 hover:bg-white/40 dark:text-gray-400 dark:hover:text-white"
+              )}
+              title="技能广场 (给 AI 软件一键添加技能)"
             >
-              {needsSiteLogin(tab) && !authState.is_logged_in ? null : tab === "account" ||
-              tab === "tools" ||
-              tab === "security" ||
-              tab === "wallet" ||
-              tab === "tickets" ||
-              tab === "settings" ||
-              tab === "keys" ? (
-                <motion.div
-                  key={tab}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18 }}
-                  className="w-full flex-1 flex flex-col"
-                >
-                  {tab === "account" ? (
-                    <AccountOverview
-                      topup={() => setTopupOpen(true)}
-                      showBills={() => switchTab("wallet")}
-                      showKeys={() => switchTab("keys")}
-                      showTools={() => switchTab("tools")}
-                      checkNetwork={() => void checkNetwork()}
-                      networkState={networkState}
-                      version={appVersion}
-                    />
-                  ) : tab === "keys" ? (
-                    <KeysPanel
-                      defaultTarget={lastAgentTab}
-                      showLogs={(name) => {
-                        setUsageToken(name);
-                        switchTab("usage");
-                      }}
-                    />
-                  ) : tab === "settings" ? (
-                    <SettingsPanel
-                      version={appVersion}
-                      collapsed={isSidebarCollapsed}
-                      setCollapsed={(value) => {
-                        localStorage.setItem(
-                          "ai_helper_sidebar_collapsed",
-                          String(value),
-                        );
-                        setIsSidebarCollapsed(value);
-                      }}
-                    />
-                  ) : tab === "security" ? (
-                    <SecurityPanel />
-                  ) : tab === "tickets" ? (
-                    <TicketCenter />
-                  ) : tab === "wallet" ? (
-                    <WalletBillsPanel />
-                  ) : (
-                    <ToolsOverview
-                      initialize={() => setInitModalOpen(true)}
-                      diagnose={() => setToolsOpen(true)}
-                      paths={() => switchTab("paths")}
-                    />
+              <div className="flex items-center justify-center">
+                <Sparkles size={19} />
+              </div>
+              <span className="text-[11px] font-medium leading-none">技能广场</span>
+            </button>
+          </div>
+
+          {/* 下半部分：用户头像 + 名字 (纵向排列，与上方导航键同尺寸对齐，点击展开个人资产与功能抽屉) */}
+          <div className="w-full flex justify-center pb-2">
+            <Popover.Root open={userMenuOpen} onOpenChange={setUserMenuOpen}>
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  className={cn(
+                    "w-[58px] py-2 rounded-2xl flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer select-none outline-none focus-visible:ring-2 focus-visible:ring-sky-500/50",
+                    userMenuOpen || mainNav === "account"
+                      ? "bg-white shadow-[0_2px_12px_rgba(0,0,0,0.04)] dark:bg-white/15"
+                      : "hover:bg-white/40 dark:hover:bg-white/10"
                   )}
-                </motion.div>
-              ) : tab === "usage" ? (
+                  title={`${authState.user?.display_name || authState.user?.username || "用户中心与资产"} - 点击查看`}
+                >
+                  <span className="relative">
+                    <UserAvatar
+                      user={currentUser}
+                      size={30}
+                      className="ring-2 ring-white/80 dark:ring-white/10 shadow-xs"
+                    />
+                    <span
+                      className={cn(
+                        "absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-white dark:border-neutral-800",
+                        currentUser ? "bg-emerald-500" : "bg-slate-300 dark:bg-slate-600"
+                      )}
+                    />
+                  </span>
+                  <span className="w-full px-1 text-center text-[10px] font-semibold leading-none text-slate-700 dark:text-slate-200 truncate">
+                    {sidebarUserLabel}
+                  </span>
+                </button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  side="right"
+                  align="end"
+                  sideOffset={12}
+                  className="z-[110] w-64 p-3 rounded-2xl bg-white/95 dark:bg-neutral-900/95 backdrop-blur-xl border border-slate-200/90 dark:border-white/10 shadow-2xl select-none animate-in fade-in-0 zoom-in-95"
+                >
+                  {/* 用户信息卡片 */}
+                  <div className="flex items-center gap-3 pb-2.5 mb-2.5 border-b border-slate-100 dark:border-white/5">
+                    {/* 头像按账号存储，仅登录后可上传，避免未登录时上传的头像在登录后"消失" */}
+                    <UserAvatar
+                      user={currentUser}
+                      size={40}
+                      editable={Boolean(currentUser)}
+                      className="shadow-xs"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {currentUser?.display_name || currentUser?.username || "未登录"}
+                      </div>
+                      <div className="text-[10px] text-slate-400 dark:text-gray-500 truncate mt-0.5">
+                        {currentUser ? "ne.aineapi.com 授权账号" : "未登录 (本地模式)"}
+                      </div>
+                      {currentUser && (
+                        <div className="text-[10px] text-slate-400/80 dark:text-gray-500/80 truncate mt-0.5">
+                          点击头像可更换
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 账户额度卡片 */}
+                  <div className="mb-2.5">
+                    <AccountBalanceCard />
+                  </div>
+
+                  {/* 网络连通性 */}
+                  <div className="mb-2.5 px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200/60 dark:border-white/5 flex items-center justify-between text-xs">
+                    <div className="flex items-center gap-2">
+                      {networkState === "reachable" ? (
+                        <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      ) : (
+                        <div className="w-2 h-2 rounded-full bg-amber-500" />
+                      )}
+                      <span className="text-[11px] text-slate-600 dark:text-gray-300 font-medium">
+                        {networkState === "reachable" ? "官方网络正常" : "网络异常"}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void checkNetwork()}
+                      disabled={networkState === "checking"}
+                      className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                      title="重新检测"
+                    >
+                      <RefreshCw size={11} className={networkState === "checking" ? "animate-spin" : ""} />
+                    </button>
+                  </div>
+
+                  {/* 功能入口列表 */}
+                  <div className="space-y-0.5 text-xs font-medium border-t border-slate-100 dark:border-white/5 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleSelectNav("account");
+                        setUserMenuOpen(false);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer text-left"
+                    >
+                      <User size={14} className="text-slate-500" />
+                      <span>个人中心与钱包</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleSelectNav("logs");
+                        setUserMenuOpen(false);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer text-left"
+                    >
+                      <Clock size={14} className="text-slate-500" />
+                      <span>使用日志与统计</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleSelectNav("settings");
+                        setUserMenuOpen(false);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer text-left"
+                    >
+                      <SlidersHorizontal size={14} className="text-slate-500" />
+                      <span>系统设置与偏好</span>
+                    </button>
+
+                    {!authState.is_logged_in && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoginModalOpen(true);
+                          setUserMenuOpen(false);
+                        }}
+                        className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-500/10 cursor-pointer text-left font-semibold border-t border-slate-100 dark:border-white/5 mt-1 pt-2"
+                      >
+                        <User size={14} />
+                        <span>登录 ne.aineapi.com 账号</span>
+                      </button>
+                    )}
+                  </div>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
+          </div>
+        </aside>
+
+        {/* ── 右侧主展台内容区 (根据当前主导航动态渲染) ── */}
+        <main className="flex-1 min-w-0 h-full overflow-hidden px-5 py-3 lg:px-7 lg:py-4 flex flex-col">
+          <div className="w-full h-full flex flex-col">
+            <AnimatePresence mode="wait">
+              {mainNav === "workspace" ? (
                 <motion.div
-                  key={tab}
+                  key="workspace"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18 }}
-                  className="w-full flex-1 flex flex-col"
+                  transition={{ duration: 0.15 }}
+                  className="w-full flex-1 flex flex-col min-h-0 h-full"
                 >
-                  <UsageLogsPanel
-                    quotaPerUnit={wallet?.quota_per_unit}
-                    initialToken={usageToken}
+                  <WorkspaceView
+                    activeTool={activeTool}
+                    onSelectTool={handleSelectTool}
+                    onOpenEnvironmentCheck={() => setInitModalOpen(true)}
+                    onOpenCommunity={hasCommunity ? handleOpenQqGroup : undefined}
                   />
                 </motion.div>
-              ) : tab === "chatgpt" ? (
+              ) : mainNav === "logs" ? (
                 <motion.div
-                  key="chatgpt"
+                  key="logs"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18, ease: "easeOut" }}
-                  className="w-full flex-1 flex flex-col"
+                  transition={{ duration: 0.15 }}
+                  className="w-full flex-1 flex flex-col min-h-0 overflow-y-auto"
                 >
-                  <ChatGPTPanel />
+                  <Suspense fallback={null}><UsageLogsView /></Suspense>
                 </motion.div>
-              ) : tab === "claude" ? (
+              ) : mainNav === "account" ? (
                 <motion.div
-                  key="claude"
+                  key="account"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18, ease: "easeOut" }}
-                  className="w-full flex-1 flex flex-col"
+                  transition={{ duration: 0.15 }}
+                  className="w-full flex-1 flex flex-col min-h-0 overflow-y-auto"
                 >
-                  <ClaudePanel />
+                  <Suspense fallback={null}>
+                  <UserCenterView
+                    onNavigate={(targetNav) => handleSelectNav(targetNav)}
+                  />
+                  </Suspense>
                 </motion.div>
-              ) : tab === "workbuddy" ? (
+              ) : mainNav === "tools" ? (
                 <motion.div
-                  key="workbuddy"
+                  key="tools"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18, ease: "easeOut" }}
-                  className="w-full flex-1 flex flex-col"
+                  transition={{ duration: 0.15 }}
+                  className="w-full flex-1 flex flex-col min-h-0 overflow-y-auto"
                 >
-                  <WorkbuddyPanel />
+                  <Suspense fallback={null}>
+                  <ToolsEnvironmentView
+                    onOpenInitModal={() => setInitModalOpen(true)}
+                    onOpenToolsModal={() => setToolsOpen(true)}
+                  />
+                  </Suspense>
                 </motion.div>
-              ) : tab === "acciowork" ? (
+              ) : mainNav === "skills" ? (
                 <motion.div
-                  key="acciowork"
+                  key="skills"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18, ease: "easeOut" }}
-                  className="w-full flex-1 flex flex-col"
+                  transition={{ duration: 0.15 }}
+                  className="w-full flex-1 flex flex-col min-h-0 overflow-y-auto"
                 >
-                  <AccioWorkPanel />
-                </motion.div>
-              ) : isIntegrationTab(tab) ? (
-                <motion.div
-                  key={tab}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18, ease: "easeOut" }}
-                  className="w-full flex-1 flex flex-col"
-                >
-                  <ToolIntegrationPanel key={tab} toolId={tab} />
+                  <Suspense fallback={null}>
+                    <SkillsView />
+                  </Suspense>
                 </motion.div>
               ) : (
                 <motion.div
-                  key="paths"
+                  key="settings"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18, ease: "easeOut" }}
-                  className="w-full flex-1 flex flex-col"
+                  transition={{ duration: 0.15 }}
+                  className="w-full flex-1 flex flex-col min-h-0 overflow-y-auto"
                 >
-                  <AppPathsPanel />
+                  <Suspense fallback={null}>
+                  <SettingsView
+                    appVersion={appVersion}
+                    onOpenFeedback={() => setFeedbackModalOpen(true)}
+                    onCheckUpdates={() => void checkForUpdates(true)}
+                    isCheckingUpdates={isManualChecking}
+                  />
+                  </Suspense>
                 </motion.div>
               )}
             </AnimatePresence>
-            </WorkspaceToolSwitcher>
           </div>
         </main>
-        {isListPage && <ScrollToTop container={mainRef} />}
       </div>
 
       {/* ── 模态框与工具箱 ── */}
       <QuickToolsModal
         open={toolsOpen}
         onClose={() => setToolsOpen(false)}
-        showKeys={() => switchTab("keys")}
-        activeTab={
-          lastAgentTab === "claude"
-            ? "claude"
-            : lastAgentTab === "workbuddy"
-              ? "workbuddy"
-              : lastAgentTab === "acciowork"
-                ? "acciowork"
-                : "chatgpt"
-        }
-        currentUrl={BRAND.siteUrl}
+        // DeepSeek Harness 默认的国产模型走 OpenAI Chat Completions
+        activeTab={activeTool === "dsh" ? "cursor" : activeTool}
+        currentUrl={brandNodes[0]}
         currentKey=""
         currentModel={
-          lastAgentTab === "claude"
-            ? "claude-3-7-sonnet-20250219"
-            : lastAgentTab === "workbuddy"
-              ? "gpt-5.6-sol"
-              : lastAgentTab === "acciowork"
-                ? "claude-3-7-sonnet"
-                : "gpt-4o"
+          activeTool === "dsh"
+            ? DSH_QUICK_MODEL
+            : activeTool === "claude"
+              ? "claude-sonnet-5-5"
+              : activeTool === "workbuddy"
+                ? "gpt-5.6-sol"
+                : activeTool === "acciowork"
+                  ? "claude-3-7-sonnet"
+                  : "gpt-4o"
         }
+      />
+
+      <FeedbackModal
+        open={feedbackModalOpen}
+        onClose={() => setFeedbackModalOpen(false)}
+        appVersion={appVersion}
+        activeTab={activeTool}
+        networkState={networkState}
+        currentUser={authState.user}
+        onRefreshAuth={refreshState}
+      />
+
+      <CommunityModal
+        open={qqGroupModalOpen}
+        onClose={handleCloseQqGroup}
+        channels={communityChannels}
+      />
+
+      <AnnouncementModal
+        open={announcementModalOpen}
+        onClose={handleCloseAnnouncement}
+        appVersion={appVersion}
       />
 
       <ForceUpdateModal
@@ -893,89 +976,84 @@ function AppContent() {
         onFinish={handleInitFinish}
       />
 
-      {authState.is_logged_in && <TokenAccessDialog key={authState.user?.id} />}
-      {isTauri && <WebsiteImportDialog onImported={(toolId, custom) => {
-        const tool = workspaceTabs.find(item => item.toolId === toolId);
-        if (!tool) return;
-        const url = workspaceUrl(new URL(window.location.href), tool);
-        if (custom) url.searchParams.set("apiSource", "custom");
-        else url.searchParams.delete("apiSource");
-        if (url.href !== window.location.href) window.history.pushState(window.history.state, "", url);
-        switchTab(tool.id as Tab);
-        window.dispatchEvent(new PopStateEvent("popstate"));
-      }}/>}
+      {/* ── ne.aineapi.com 登录弹窗 (未登录时为强制模式：不可关闭，只能登录或退出程序) ── */}
       <LoginModal
         open={loginModalOpen}
-        mandatory={false}
+        mandatory={!authState.is_logged_in}
         onSuccess={handleLoginSuccess}
         onClose={() => {
-          pendingAccountTab.current = null;
-          setLoginModalOpen(false);
+          if (authState.is_logged_in) setLoginModalOpen(false);
         }}
       />
 
       {/* ── API Key 资产与关联弹窗 ── */}
       <TokenSelectModal
         open={tokenModalOpen}
-        onSelectKey={async (plainKey, token) => {
-          const tid = lastAgentTab;
-          const result = await applyApiKeyToAgents(plainKey, [tid]);
-          if (!result[tid]) throw new Error(t("ui.cdaacda471a5"));
+        toolId={activeTool}
+        onSelectKey={(_plainKey, token) => {
+          // DeepSeek Harness 的主令牌绑定在国产模型分组路由上
+          const tid = dshBindingToolId(activeTool);
+          const targetGroup = token.group?.trim() || "default";
           try {
             localStorage.setItem(
               `bound_token_${tid}`,
-              JSON.stringify({
-                id: token.id,
-                name: token.name,
-                group: token.group,
-              }),
+              JSON.stringify({ id: token.id, name: token.name, group: targetGroup }),
             );
           } catch {}
           window.dispatchEvent(
             new CustomEvent("ai_helper_sync_all_tokens", {
-              detail: {
-                id: token.id,
-                name: token.name,
-                group: token.group,
-                key: plainKey,
-                targets: [tid],
-              },
+              detail: { id: token.id, name: token.name, group: targetGroup, toolIds: [tid] },
             }),
+          );
+          toast.success(
+            `已为当前工具「${
+              activeTool === "claude"
+                ? "Claude Code"
+                : activeTool === "workbuddy"
+                  ? "WorkBuddy"
+                  : activeTool === "acciowork"
+                    ? "Accio Work"
+                    : activeTool === "dsh"
+                      ? "DeepSeek Harness · 国产模型分组"
+                      : "ChatGPT"
+            }」成功关联 API Key：${token.name}`,
           );
         }}
         onClose={() => setTokenModalOpen(false)}
         toolName={
-          lastAgentTab === "claude"
+          activeTool === "claude"
             ? "Claude Code"
-            : lastAgentTab === "workbuddy"
+            : activeTool === "workbuddy"
               ? "WorkBuddy"
-              : lastAgentTab === "acciowork"
+              : activeTool === "acciowork"
                 ? "Accio Work"
-                : "ChatGPT (Codex)"
+                : activeTool === "dsh"
+                  ? "DeepSeek Harness"
+                  : "ChatGPT"
         }
         accentColor={
-          lastAgentTab === "claude"
+          activeTool === "claude"
             ? "purple"
-            : lastAgentTab === "workbuddy"
+            : activeTool === "workbuddy"
               ? "emerald"
-              : lastAgentTab === "acciowork"
+              : activeTool === "acciowork"
                 ? "orange"
                 : "blue"
         }
       />
 
-      {/* ── 阶段 1：启动检查更新阶段过渡层 (置于标题栏下方，保留窗口控制并提供引导入口) ── */}
+      {/* ── 阶段 1：启动检查更新阶段过渡层 ── */}
       {!isBootCheckComplete && updatePhase === "idle" && (
-        <div className="fixed inset-0 top-11 z-50 flex flex-col items-center justify-center bg-slate-950/75 select-none p-4">
-          <div className="max-w-sm w-full p-6 rounded-2xl bg-white dark:bg-[#121524] border border-slate-200 dark:border-white/10 shadow-2xl flex flex-col items-center text-center">
-            <div className="w-12 h-12 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/20 flex items-center justify-center shadow-sm mb-3.5">
-              <RefreshCw className="w-5 h-5 text-blue-600 dark:text-blue-400 animate-spin" />
+        <div className="fixed inset-0 top-11 z-50 flex flex-col items-center justify-center bg-slate-950/75 backdrop-blur-md select-none p-4">
+          <div className="max-w-sm w-full p-6 rounded-2xl bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 shadow-2xl flex flex-col items-center text-center">
+            <div className="w-12 h-12 rounded-xl bg-neutral-100 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-sm mb-3.5">
+              <RefreshCw className="w-5 h-5 text-black dark:text-white animate-spin" />
             </div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white tracking-wide">
-              {t("ui.e4de3034c336")}
+              正在检查版本与环境...
             </h2>
             <p className="text-xs text-slate-500 dark:text-gray-400 mt-1 leading-relaxed">
-              {t("ui.eaabcbf7b24c")}
+              优先确认最新版本与运行依赖，请稍候
             </p>
             <div className="flex items-center gap-2 mt-5 w-full">
               <button
@@ -984,17 +1062,17 @@ function AppContent() {
                   handleUpdateClose();
                   setInitModalOpen(true);
                 }}
-                className="flex-1 px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 active:bg-blue-800 transition-colors shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                className="flex-1 px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-black hover:bg-neutral-800 dark:bg-white dark:text-black dark:hover:bg-neutral-200 transition-colors shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <ShieldCheck size={14} />
-                <span>{t("ui.3887b87b3595")}</span>
+                <span>配置引导向导</span>
               </button>
               <button
                 type="button"
                 onClick={handleUpdateClose}
                 className="px-3.5 py-2 rounded-xl text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-gray-400 dark:hover:text-white bg-slate-100 hover:bg-slate-200 dark:bg-white/5 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 transition-colors cursor-pointer"
               >
-                {t("ui.c1d10d49d526")}
+                直接进入
               </button>
             </div>
           </div>
@@ -1003,39 +1081,37 @@ function AppContent() {
 
       {/* ── 阶段 2：启动凭据初次校验恢复微过渡 ── */}
       {isBootCheckComplete && updatePhase === "idle" && !isAuthReady && (
-        <div className="fixed inset-0 top-11 z-50 flex flex-col items-center justify-center bg-slate-950/75 select-none">
-          <div className="w-12 h-12 rounded-2xl bg-blue-500/10 border border-blue-500/30 flex items-center justify-center shadow-lg shadow-blue-500/10 mb-3">
-            <Loader2 className="w-6 h-6 text-blue-400 animate-spin" />
+        <div className="fixed inset-0 top-11 z-50 flex flex-col items-center justify-center bg-slate-950/75 backdrop-blur-md select-none">
+          <div className="w-12 h-12 rounded-2xl bg-neutral-900 border border-neutral-700 flex items-center justify-center shadow-lg mb-3">
+            <Loader2 className="w-6 h-6 text-white animate-spin" />
           </div>
           <p className="text-xs text-slate-300 font-medium tracking-wide">
-            {t("ui.af86d1dca633")}
+            正在校验用户登录状态...
           </p>
         </div>
       )}
 
-      <TopupDialog
-        open={topupOpen}
-        onClose={() => setTopupOpen(false)}
-        onRefreshWallet={refreshWallet}
-      />
+      {/* ── 右下角版本号与构建时间 ── */}
+      <BuildBadge appVersion={appVersion} />
 
       {/* ── 全局 Toast 通知 ── */}
       <Toaster
         position="top-center"
-        offset={56}
         toastOptions={{
           style: isDark
             ? {
-                background: "#181818",
+                background: "rgba(18, 21, 34, 0.95)",
                 border: "1px solid rgba(255, 255, 255, 0.15)",
+                backdropFilter: "blur(16px)",
                 color: "#f1f5f9",
                 fontSize: "12px",
                 borderRadius: "12px",
                 boxShadow: "0 10px 35px -5px rgba(0,0,0,0.5)",
               }
             : {
-                background: "#fff",
+                background: "rgba(255, 255, 255, 0.95)",
                 border: "1px solid rgba(226, 232, 240, 0.9)",
+                backdropFilter: "blur(16px)",
                 color: "#0f172a",
                 fontSize: "12px",
                 borderRadius: "12px",

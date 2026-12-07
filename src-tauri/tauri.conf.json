@@ -1,11 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Uocode Client",
-  "version": "0.5.20",
-  "identifier": "com.uocode.helper",
+  "productName": "Nez Api",
+  "version": "1.0.90",
+  "identifier": "com.xiaoer0215.nez.api",
   "build": {
     "frontendDist": "../dist",
-    "devUrl": "http://localhost:5173",
+    "devUrl": "http://localhost:3000",
     "beforeDevCommand": "pnpm run dev:renderer",
     "beforeBuildCommand": "pnpm run build:renderer"
   },
@@ -13,16 +13,15 @@
     "windows": [
       {
         "label": "main",
-        "title": "Uocode Client",
+        "title": "𝓝ě𝔃 𝓐𝓹ǐ",
         "titleBarStyle": "Overlay",
-        "hiddenTitle": true,
         "trafficLightPosition": {
           "x": 14,
           "y": 16
         },
         "shadow": true,
-        "width": 1400,
-        "height": 820,
+        "width": 1040,
+        "height": 680,
         "minWidth": 900,
         "minHeight": 600,
         "visible": true,
@@ -65,15 +64,10 @@
     }
   },
   "plugins": {
-    "deep-link": {
-      "desktop": {
-        "schemes": ["ai-helper"]
-      }
-    },
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhFMTZEN0U1NzJGQzRBNzAKUldSd1N2eHk1ZGNXanEvWjEvTnd1Q2VKMVV2bENvL1E0T2llbWh4eUx5dERRRVJGalhBUkM4blYK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZBODU3MTBEMjFFN0ZEM0IKUldRNy9lY2hEWEdGYXB3VllmQTFobzBXaEFNbFRVTUNJUTFTUHdaanBSd0liSE1wS2RveFo2QmgK",
       "endpoints": [
-        "https://www.uocode.com/downloads/uocode/latest.json"
+        "https://ne.aineapi.com/downloads/nez-api/latest.json"
       ],
       "windows": {
         "installMode": "passive"

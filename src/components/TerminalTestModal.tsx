@@ -1,4 +1,3 @@
-import { t, useLocale } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import {
   Terminal,
@@ -17,6 +16,8 @@ import {
   ClaudeIcon,
   WorkbuddyIcon,
   AccioWorkIcon,
+  CursorIcon,
+  DeepSeekHarnessIcon,
 } from "./BrandIcons";
 import { toast } from "sonner";
 import {
@@ -24,30 +25,61 @@ import {
   setClaudeConfig,
   setWorkbuddyConfig,
   setAccioConfig,
+  setCursorConfig,
+  setDshConfig,
   testCodexStream,
   testClaudeStream,
   testWorkbuddyStream,
   testAccioStream,
+  testCursorStream,
   startAccioBridge,
+  startCursorBridge,
   checkAppProcessStatus,
   restartTargetApp,
 } from "../lib/api";
+import type { WorkbuddySyncResult } from "../lib/api";
+import { describeWorkbuddySync, syncWorkbuddyQuickModels } from "../lib/workbuddyQuick";
+import { classifyTestFailure, type FailureFix } from "../lib/testFailure";
 import type {
+  ApiTestResult,
   TestStreamEvent,
   WorkbuddySavePayload,
   AccioConfig,
+  CursorConfig,
+  DshSavePayload,
 } from "../types";
+import { ButtonToLoaderToSuccess } from "./ui/ButtonToLoaderToSuccess";
+import { runDshConnectivityTests } from "../lib/dshQuickPayload";
+import { CLAUDE_MODEL_IN_CODEX_MESSAGE, isClaudeModel } from "../lib/utils";
+
 
 export interface TerminalTestModalProps {
   open: boolean;
   onClose: () => void;
-  type: "codex" | "claude" | "workbuddy" | "acciowork";
+  type: "chatgpt" | "claude" | "workbuddy" | "acciowork" | "cursor" | "dsh";
   url: string;
   apiKey: string;
   model: string;
   workbuddyPayload?: WorkbuddySavePayload;
+  /**
+   * 一键配置：传入时，检查通过后把默认模型和这些模型一次写入 WorkBuddy
+   * （不覆盖用户自己的同名模型，清掉过期的旧模型），结果交给 onWorkbuddySynced。
+   */
+  workbuddyExtraModels?: string[];
+  onWorkbuddySynced?: (result: WorkbuddySyncResult) => void;
   accioPayload?: AccioConfig;
-  onSuccess?: () => void;
+  cursorPayload?: CursorConfig;
+  /** DeepSeek Harness：逐个测试已启用的分组路由，全部通过后一次写入 */
+  dshPayload?: DshSavePayload;
+  onSuccess?: () => void | Promise<void>;
+  /** 测试未通过或执行异常时回调（本地配置未被修改或未确认已保存） */
+  onFailure?: (message: string, fix?: FailureFix) => void;
+  /**
+   * 安静模式：照常执行测试与写入，但不渲染终端窗口，也不弹出提示。
+   * 首页卡片用它在卡片内显示一句进度；切回 false 即可展开完整技术日志。
+   */
+  quiet?: boolean;
+  isSessionCurrent?: () => boolean;
 }
 
 interface LogEntry {
@@ -65,10 +97,23 @@ export function TerminalTestModal({
   apiKey,
   model,
   workbuddyPayload,
+  workbuddyExtraModels,
+  onWorkbuddySynced,
   accioPayload,
+  cursorPayload,
+  dshPayload,
   onSuccess,
+  onFailure,
+  quiet = false,
+  isSessionCurrent = () => true,
 }: TerminalTestModalProps) {
-  useLocale();
+  // 测试是长流程，期间父组件可能切换安静模式或更换回调，统一读取最新值
+  const quietRef = useRef(quiet);
+  const onFailureRef = useRef(onFailure);
+  useEffect(() => {
+    quietRef.current = quiet;
+    onFailureRef.current = onFailure;
+  });
   const [status, setStatus] = useState<"running" | "success" | "error">(
     "running",
   );
@@ -81,17 +126,25 @@ export function TerminalTestModal({
 
   // 重启与进程检测状态
   const [chatgptRunning, setChatgptRunning] = useState(false);
-  const [codexRunning, setCodexRunning] = useState(false);
   const [claudeRunning, setClaudeRunning] = useState(false);
   const [workbuddyRunning, setWorkbuddyRunning] = useState(false);
   const [accioRunning, setAccioRunning] = useState(false);
+  const [cursorRunning, setCursorRunning] = useState(false);
+  const [dshRunning, setDshRunning] = useState(false);
   const [restartingTarget, setRestartingTarget] = useState<string | null>(null);
   const [showRestartCard, setShowRestartCard] = useState(false);
 
   const terminalRef = useRef<HTMLDivElement | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
   const hasStartedRef = useRef(false);
+  // 父组件 onSuccess 的后续同步任务（如 Cursor 补丁挂接），重启前必须等待其完成
+  const successTaskRef = useRef<Promise<void> | null>(null);
   const openRef = useRef(open);
+  // 用 ref 保存最新 onClose，避免倒计时 effect 因 onClose 引用变化被频繁重触发
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   useEffect(() => {
     openRef.current = open;
@@ -128,7 +181,7 @@ export function TerminalTestModal({
   useEffect(() => {
     if (countdown === null) return;
     if (countdown <= 0) {
-      onClose();
+      onCloseRef.current();
       return;
     }
     countdownTimerRef.current = window.setTimeout(() => {
@@ -140,44 +193,65 @@ export function TerminalTestModal({
         clearTimeout(countdownTimerRef.current);
       }
     };
-  }, [countdown, onClose]);
+  }, [countdown]);
 
   const handleRestart = async (
-    target: "chatgpt" | "codex" | "claude" | "workbuddy" | "acciowork",
+    target: "chatgpt" | "claude" | "workbuddy" | "acciowork" | "cursor" | "dsh",
   ) => {
     setRestartingTarget(target);
     const targetName =
       target === "chatgpt"
-        ? t("ui.2cb0d4896943")
-        : target === "codex"
-          ? "Codex CLI"
-          : target === "workbuddy"
-            ? t("ui.238e347595b1")
-            : target === "acciowork"
-              ? t("ui.cf2c91a165a5")
-              : "Claude Code CLI";
+        ? "ChatGPT 桌面客户端"
+        : target === "workbuddy"
+          ? "WorkBuddy 客户端"
+          : target === "acciowork"
+            ? "Accio Work 客户端"
+            : target === "cursor"
+              ? "Cursor 客户端"
+              : target === "dsh"
+                ? "DeepSeek Harness"
+                : "Claude Code CLI";
 
-    addLog(t("ui.dc346a04c164", { v0: targetName }), "info");
+    // 用户已选择立即重启：停止自动关闭倒计时，避免重启进行中弹窗被卸载
+    if (countdownTimerRef.current) {
+      clearTimeout(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    setCountdown(null);
+
+    addLog(`🚀 正在执行 ${targetName} 重启/拉起流程...`, "info");
     try {
-      const result = await restartTargetApp(target);
+      if (successTaskRef.current) {
+        addLog(`⏳ 正在等待配置同步任务完成...`, "dim");
+        await successTaskRef.current;
+      }
+      const customPath =
+        target === "cursor" ? cursorPayload?.cursor_path || undefined : undefined;
+      const result = await restartTargetApp(target, customPath);
       addLog(`✓ ${result}`, "success");
-      addLog(t("ui.a482080772a9"), "dim");
+      addLog(
+        `💡 目标应用已拉起，您可以继续测试重启其他应用或点击下方“完成”退出`,
+        "dim",
+      );
       if (target === "chatgpt") setChatgptRunning(true);
-      if (target === "codex") setCodexRunning(true);
       if (target === "claude") setClaudeRunning(true);
       if (target === "workbuddy") setWorkbuddyRunning(true);
       if (target === "acciowork") setAccioRunning(true);
-      toast.success(t("ui.81ed4086628d", { v0: targetName }));
+      if (target === "cursor") setCursorRunning(true);
+      if (target === "dsh") setDshRunning(true);
+      toast.success(`${targetName} 操作成功！`);
       setCountdown(5);
     } catch (err) {
-      addLog(t("ui.08f09987777f", { v0: err }), "error");
-      toast.error(t("ui.f17c8ef1c7b6", { v0: err }));
+      addLog(`❌ 重启失败: ${err}`, "error");
+      toast.error(`重启失败: ${err}`);
+      throw err;
     } finally {
       setRestartingTarget(null);
     }
   };
 
   const runTestAndSave = async () => {
+    if (!isSessionCurrent()) return;
     hasStartedRef.current = true;
     // 重置状态
     if (countdownTimerRef.current) {
@@ -185,6 +259,7 @@ export function TerminalTestModal({
       countdownTimerRef.current = null;
     }
     setCountdown(null);
+    successTaskRef.current = null;
     setStatus("running");
     setShowRestartCard(false);
     setRestartingTarget(null);
@@ -194,58 +269,56 @@ export function TerminalTestModal({
     setStatusCode(null);
 
     const platformName =
-      type === "codex"
-        ? "ChatGPT (Codex)"
+      type === "chatgpt"
+        ? "ChatGPT"
         : type === "workbuddy"
           ? "WorkBuddy"
           : type === "acciowork"
             ? "Accio Work"
-            : "Claude Code";
+            : type === "cursor"
+              ? "Cursor IDE"
+              : type === "dsh"
+                ? "DeepSeek Harness"
+                : "Claude Code";
     // Accio Work 根据模型名前缀自动检测使用的协议（与 Rust 端 detect_accio_model_protocol 保持一致）
     const detectAccioProtocol = (m: string): string => {
       const lower = m.trim().toLowerCase();
-      if (lower.startsWith("claude"))
-        return "Anthropic Messages → Accio Gemini Bridge";
-      const oaiPrefixes = [
-        "gpt-4o",
-        "gpt-4",
-        "gpt-3.5",
-        "gpt-5",
-        "o1-",
-        "o3-",
-        "o4-",
-        "codex-",
-        "chatgpt-",
-      ];
-      if (oaiPrefixes.some((p) => lower.startsWith(p)))
-        return "OpenAI Responses → Accio Gemini Bridge";
+      if (lower.startsWith("claude")) return "Anthropic Messages → Accio Gemini Bridge";
+      const oaiPrefixes = ["gpt-4o", "gpt-4", "gpt-3.5", "gpt-5", "o1-", "o3-", "o4-", "codex-", "chatgpt-"];
+      if (oaiPrefixes.some((p) => lower.startsWith(p))) return "OpenAI Responses → Accio Gemini Bridge";
       return "OpenAI Chat Completions → Accio Gemini Bridge";
     };
     const protocolName =
-      type === "codex"
+      type === "chatgpt"
         ? "OpenAI Responses Protocol"
         : type === "workbuddy"
           ? "OpenAI Chat Completions Protocol"
           : type === "acciowork"
             ? detectAccioProtocol(model)
-            : "Anthropic Messages Protocol";
+            : type === "cursor"
+              ? "Cursor Connect-RPC / OpenAI Bridge"
+              : type === "dsh"
+                ? "按分组协议逐个测试 (Anthropic / OpenAI Responses / Chat Completions)"
+                : "Anthropic Messages Protocol";
 
-    addLog(t("ui.f48cb1d604d8", { v0: platformName }), "info");
-    addLog(t("ui.1934e31fc47a", { v0: protocolName }), "dim");
-    addLog(t("ui.6b6c8d46b9a1", { v0: url }), "dim");
-    addLog(t("ui.f7e20a803055", { v0: model }), "dim");
+    addLog(`🚀 启动 ${platformName} 连通性测试与配置流程...`, "info");
+    addLog(`目标协议: ${protocolName}`, "dim");
+    addLog(`服务端点: ${url}`, "dim");
+    addLog(`指定模型: ${model}`, "dim");
+
+    if (type === "chatgpt" && isClaudeModel(model)) {
+      addLog(`❌ ${CLAUDE_MODEL_IN_CODEX_MESSAGE}`, "error");
+      toast.error(CLAUDE_MODEL_IN_CODEX_MESSAGE);
+      setStatus("error");
+      return;
+    }
 
     try {
       let testSuccess = false;
 
       const handleEvent = (event: TestStreamEvent) => {
         if (event.type === "log") {
-          addLog(
-            event.data.text.startsWith("probe.")
-              ? t(event.data.text)
-              : event.data.text,
-            event.data.level,
-          );
+          addLog(event.data.text, event.data.level);
         } else if (event.type === "chunk") {
           setStreamingText((prev) => prev + event.data.delta);
         } else if (event.type === "finish") {
@@ -257,8 +330,21 @@ export function TerminalTestModal({
         }
       };
 
+      // DeepSeek Harness：模型按协议落到哪几条路由就各测一次，任一失败即不写入
+      const runDshTests = async (): Promise<ApiTestResult> => {
+        if (!dshPayload) return { success: false, message: "缺少 DeepSeek Harness 配置载荷" };
+        return runDshConnectivityTests(
+          dshPayload,
+          handleEvent,
+          (text, level) => addLog(text, level),
+          isSessionCurrent,
+        );
+      };
+
       let testResult;
-      if (type === "codex") {
+      if (type === "dsh") {
+        testResult = await runDshTests();
+      } else if (type === "chatgpt") {
         testResult = await testCodexStream(
           url,
           apiKey.trim(),
@@ -274,6 +360,13 @@ export function TerminalTestModal({
         );
       } else if (type === "acciowork") {
         testResult = await testAccioStream(
+          url,
+          apiKey.trim(),
+          model.trim(),
+          handleEvent,
+        );
+      } else if (type === "cursor") {
+        testResult = await testCursorStream(
           url,
           apiKey.trim(),
           model.trim(),
@@ -299,18 +392,35 @@ export function TerminalTestModal({
       }
       testSuccess = testResult.success;
 
+      if (!openRef.current || !isSessionCurrent()) return;
+
       if (testSuccess) {
+        if (!isSessionCurrent()) return;
         // 保存配置
-        if (type === "codex") {
-          addLog(t("ui.55400d9ca8a0"), "info");
+        if (type === "chatgpt") {
+          addLog(`💾 正在备份并更新 ~/.codex/config.toml 与环境变量...`, "info");
+          if (!isSessionCurrent()) return;
           await setCodexConfig(url, apiKey.trim(), model.trim());
-          addLog(t("ui.1743de0823d3"), "success");
-          addLog(t("ui.7f341950da29"), "success");
+          addLog(`✓ 配置文件 ~/.codex/config.toml 已更新 (旧配置已备份至 .bak)`, "success");
+          addLog(`✓ CUSTOM_OPENAI_API_KEY 已更新；独立终端的持久化方式取决于操作系统`, "success");
         } else if (type === "workbuddy") {
-          addLog(t("ui.b7cdd8dfea6f"), "info");
-          if (workbuddyPayload) {
+          addLog(
+            `💾 正在将配置保存至本地 models.json (多模型拼接保存)...`,
+            "info",
+          );
+          if (workbuddyPayload && workbuddyExtraModels) {
+            if (!isSessionCurrent()) return;
+            const result = await syncWorkbuddyQuickModels(workbuddyPayload, workbuddyExtraModels);
+            addLog(`✓ ${describeWorkbuddySync(result)}`, "success");
+            if (result.skipped.length > 0) {
+              addLog(`  没有改动你自己配置的：${result.skipped.join("、")}`, "dim");
+            }
+            onWorkbuddySynced?.(result);
+          } else if (workbuddyPayload) {
+            if (!isSessionCurrent()) return;
             await setWorkbuddyConfig(workbuddyPayload);
           } else {
+            if (!isSessionCurrent()) return;
             await setWorkbuddyConfig({
               url,
               api_key: apiKey.trim(),
@@ -323,14 +433,17 @@ export function TerminalTestModal({
               use_custom_protocol: false,
               default_effort: null,
               supported_efforts: ["medium"],
-              max_input_tokens: 32768,
+              max_input_tokens: 262144,
               max_output_tokens: 32768,
             });
           }
-          addLog(t("ui.d2c55efeae82"), "success");
-          addLog(t("ui.6e6f60fcdbe9"), "info");
+          addLog(
+            `✓ 配置文件 ~/.workbuddy/models.json 已成功写入 (支持多模型共存，自动双向兼容 ~/.workbuddy-ai)`,
+            "success",
+          );
+          addLog(`💡 WorkBuddy 已通过内部热重载机制自动感知新模型`, "info");
         } else if (type === "acciowork") {
-          addLog(t("ui.4c37762c5859"), "info");
+          addLog(`💾 正在将配置写入本地 ~/.ai-helper/accio_config.json...`, "info");
           const payload: AccioConfig = accioPayload || {
             base_url: url,
             api_key: apiKey.trim(),
@@ -340,58 +453,113 @@ export function TerminalTestModal({
             fallback_official: false,
             prevent_official_leak: true,
           };
+          if (!isSessionCurrent()) return;
           await setAccioConfig(payload);
-          addLog(t("ui.7b0abb529a80"), "success");
-          addLog(t("ui.4e725611b220"), "info");
+          addLog(`✓ 配置文件 ~/.ai-helper/accio_config.json 已成功写入`, "success");
+          addLog(`🔌 正在唤醒/刷新本地 Bridge 中继网关服务...`, "info");
+          // 写入期间账号或会话可能已切换；过期会话不再启动 Bridge
+          if (!isSessionCurrent()) return;
           try {
             const port = await startAccioBridge(payload.bridge_port);
-            addLog(t("ui.47b575e2c444", { v0: port }), "success");
+            addLog(`✓ 本地中继网关已就绪，监听于 http://127.0.0.1:${port}`, "success");
           } catch (bridgeErr) {
-            addLog(t("ui.c40de11e7ee5", { v0: bridgeErr }), "warn");
+            addLog(`⚠️ Bridge 启动告警: ${bridgeErr}`, "warn");
+          }
+        } else if (type === "dsh") {
+          if (!dshPayload) throw new Error("缺少 DeepSeek Harness 配置载荷");
+          addLog(`💾 正在写入 DeepSeek Harness 配置档案与凭据 (与 DeepSeek Harness 共用写锁)...`, "info");
+          if (!isSessionCurrent()) return;
+          const saved = await setDshConfig(dshPayload);
+          addLog(
+            `✓ 已写入 ~/.dsh/profiles/${saved.profile}/cordis.patch.yml (${dshPayload.models.length} 个模型，按协议分配到 aihelper-* 路由)`,
+            "success",
+          );
+          addLog(
+            `✓ 已写入 ~/.dsh/.credentials.yaml (仅 AIHELPER_* 密钥引用；DeepSeek 官方账号登录与官方 API Key 未改动)`,
+            "success",
+          );
+          if (!dshPayload.default_model) {
+            addLog(`💡 默认模型保持不变（未覆盖您选择的 DeepSeek 官方模型）`, "dim");
+          }
+        } else if (type === "cursor") {
+          addLog(`💾 正在将配置写入本地 ~/.ai-helper/cursor_config.json...`, "info");
+          const payload: CursorConfig = cursorPayload || {
+            base_url: url.trim(),
+            api_key: apiKey.trim(),
+            model: model.trim() || "claude-3-7-sonnet",
+            bridge_port: 8969,
+            auto_start_bridge: true,
+            cursor_path: null,
+          };
+          if (!isSessionCurrent()) return;
+          await setCursorConfig(payload);
+          addLog(`✓ 配置文件 ~/.ai-helper/cursor_config.json 已成功写入`, "success");
+          addLog(`🔌 正在唤醒/刷新本地 Cursor Connect-RPC Bridge 中继服务...`, "info");
+          // 写入期间账号或会话可能已切换；过期会话不再启动 Bridge
+          if (!isSessionCurrent()) return;
+          try {
+            const port = await startCursorBridge(payload.bridge_port);
+            addLog(`✓ 本地中继网关已就绪，监听于 http://127.0.0.1:${port}`, "success");
+          } catch (bridgeErr) {
+            addLog(`⚠️ Bridge 启动告警: ${bridgeErr}`, "warn");
           }
         } else {
-          addLog(t("ui.4c969bafc4d1"), "info");
+          addLog(`💾 正在备份旧配置并纯净写入 ~/.claude/settings.json...`, "info");
+          if (!isSessionCurrent()) return;
           await setClaudeConfig(url, apiKey.trim(), model.trim());
-          addLog(t("ui.3e53d245355d"), "success");
-          addLog(t("ui.3f4336c50571"), "success");
+          addLog(`✓ 配置文件 ~/.claude/settings.json 已清除旧内容并纯净写入 (旧配置已备份至 .bak)`, "success");
+          addLog(
+            `✓ Claude 代理环境变量与 Token 已更新`,
+            "success",
+          );
         }
 
         // 探测目标客户端运行状态
-        addLog(t("ui.f1142ac6d81a"), "dim");
+        addLog(`🔍 正在检查目标应用与 CLI 运行状态...`, "dim");
         let anyRunning = false;
-        if (type === "codex") {
-          const [gRun, xRun] = await Promise.all([
-            checkAppProcessStatus("chatgpt").catch(() => false),
-            checkAppProcessStatus("codex").catch(() => false),
-          ]);
+        if (type === "chatgpt") {
+          const gRun = await checkAppProcessStatus("chatgpt").catch(() => false);
           setChatgptRunning(gRun);
-          setCodexRunning(xRun);
-          anyRunning = gRun || xRun;
-          if (gRun) addLog(t("ui.73b06d817b8f"), "info");
-          if (xRun) addLog(t("ui.8594cf87fe95"), "info");
-          if (!gRun && !xRun) addLog(t("ui.ad0c9582824b"), "dim");
+          anyRunning = gRun;
+          if (gRun) addLog(`💡 检测到 ChatGPT 桌面客户端正在运行中`, "info");
+          else addLog(`💡 当前未检测到运行中的 ChatGPT 客户端`, "dim");
         } else if (type === "workbuddy") {
           const wbRun = await checkAppProcessStatus("workbuddy").catch(
             () => false,
           );
           setWorkbuddyRunning(wbRun);
           anyRunning = wbRun;
-          if (wbRun) addLog(t("ui.39352c660188"), "info");
-          else addLog(t("ui.3ffd8a8ade16"), "dim");
+          if (wbRun)
+            addLog(
+              `💡 检测到 WorkBuddy 正在运行中 (新模型已实时热重载)`,
+              "info",
+            );
+          else addLog(`💡 当前未检测到运行中的 WorkBuddy 进程`, "dim");
         } else if (type === "acciowork") {
-          const aRun = await checkAppProcessStatus("acciowork").catch(
-            () => false,
-          );
+          const aRun = await checkAppProcessStatus("acciowork").catch(() => false);
           setAccioRunning(aRun);
           anyRunning = aRun;
-          if (aRun) addLog(t("ui.d52c7c6e911e"), "info");
-          else addLog(t("ui.d68b04c5e917"), "dim");
+          if (aRun) addLog(`💡 检测到 Accio Work 客户端正在运行中`, "info");
+          else addLog(`💡 当前未检测到运行中的 Accio Work 进程`, "dim");
+        } else if (type === "dsh") {
+          const dRun = await checkAppProcessStatus("dsh").catch(() => false);
+          setDshRunning(dRun);
+          anyRunning = dRun;
+          if (dRun)
+            addLog(`💡 检测到 DeepSeek Harness 正在运行中，需重启后加载新的分组路由`, "warn");
+          else addLog(`💡 当前未检测到运行中的 DeepSeek Harness 进程`, "dim");
+        } else if (type === "cursor") {
+          const curRun = await checkAppProcessStatus("cursor").catch(() => false);
+          setCursorRunning(curRun);
+          anyRunning = curRun;
+          if (curRun) addLog(`💡 检测到 Cursor IDE 客户端正在运行中`, "info");
+          else addLog(`💡 当前未检测到运行中的 Cursor 进程`, "dim");
         } else {
           const cRun = await checkAppProcessStatus("claude").catch(() => false);
           setClaudeRunning(cRun);
           anyRunning = cRun;
-          if (cRun) addLog(t("ui.424fe6422296"), "info");
-          else addLog(t("ui.53d87060c4f4"), "dim");
+          if (cRun) addLog(`💡 检测到 Claude Code CLI 正在运行中`, "info");
+          else addLog(`💡 当前未检测到运行中的 Claude Code 进程`, "dim");
         }
 
         if (!openRef.current) return;
@@ -401,24 +569,42 @@ export function TerminalTestModal({
           setCountdown(8);
         }
 
-        addLog(t("ui.df2699bb3445"), "info");
+        addLog(
+          `👉 配置部署成功！请在下方确认是否立即重启客户端生效`,
+          "info",
+        );
         setStatus("success");
         setShowRestartCard(true);
-        onSuccess?.();
-        toast.success(t("ui.685ae331faaf", { v0: platformName }));
+        if (!quietRef.current) {
+          toast.success(`${platformName} 连通性测试通过，配置已成功保存！`);
+        }
+        // 在所有本地状态更新完成后再通知父组件（避免父组件立即重渲染导致倒计时 effect 冲突）
+        successTaskRef.current = Promise.resolve()
+          .then(async () => {
+            if (isSessionCurrent()) await onSuccess?.();
+          })
+          .catch((e) => {
+            console.warn("配置成功后的同步任务异常:", e);
+          });
       } else {
         if (!openRef.current) return;
         setStatus("error");
-        addLog(t("ui.38d842416fa6"), "error");
-        toast.error(t("ui.754563f27049"));
+        addLog(
+          `✗ 连通性测试未通过，本地配置未修改。请根据提示调整配置后重试。`,
+          "error",
+        );
+        if (!quietRef.current) toast.error(`连通性测试失败，未保存配置`);
+        const failure = classifyTestFailure(testResult ?? {});
+        onFailureRef.current?.(failure.text, failure.fix);
       }
     } catch (err) {
       if (!openRef.current) return;
       setStatus("error");
       const msg = err instanceof Error ? err.message : String(err);
-      addLog(t("ui.8a7023cbeda0", { v0: msg }), "error");
-      addLog(t("ui.d5debf6f1784"), "error");
-      toast.error(t("ui.deb96a26d2b3", { v0: msg }));
+      addLog(`❌ 执行过程发生异常: ${msg}`, "error");
+      addLog(`✗ 未确认本地配置已保存，请重新读取配置后再试。`, "error");
+      if (!quietRef.current) toast.error(`测试异常: ${msg}`);
+      onFailureRef.current?.(msg);
     }
   };
 
@@ -452,17 +638,17 @@ export function TerminalTestModal({
         .join("\n");
       await navigator.clipboard.writeText(fullText);
       setCopied(true);
-      toast.success(t("ui.bb7d9450dcf5"));
+      toast.success("已复制完整终端测试日志");
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      toast.error(t("ui.f2c6b5167b9a"));
+      toast.error("复制失败");
     }
   };
 
-  if (!open) return null;
+  if (!open || quiet) return null;
 
   return (
-    <div className="fixed inset-0 top-11 z-50 flex items-center justify-center p-4 bg-black/65 animate-fade-in">
+    <div className="fixed inset-0 top-11 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-fade-in">
       <div className="relative w-full max-w-2xl rounded-2xl border border-slate-700/80 dark:border-white/10 bg-[#0d1117] text-slate-100 shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-slide-up">
         {/* ── 顶部终端装饰标题栏 (macOS 风格) ── */}
         <div className="flex items-center justify-between px-4 py-3 bg-[#161b22] border-b border-[#30363d] flex-shrink-0">
@@ -476,16 +662,18 @@ export function TerminalTestModal({
             <div className="flex items-center gap-2 text-xs font-mono text-slate-300">
               <Terminal size={14} className="text-blue-400" />
               <span className="font-semibold text-slate-200">
-                {t("message.97f694d8b939", {
-                  v0:
-                    type === "codex"
-                      ? "Codex"
-                      : type === "workbuddy"
-                        ? "WorkBuddy"
-                        : type === "acciowork"
-                          ? "Accio Work"
-                          : "Claude Code",
-                })}
+                {type === "chatgpt"
+                  ? "ChatGPT"
+                  : type === "workbuddy"
+                    ? "WorkBuddy"
+                    : type === "acciowork"
+                      ? "Accio Work"
+                      : type === "cursor"
+                        ? "Cursor IDE"
+                        : type === "dsh"
+                          ? "DeepSeek Harness"
+                          : "Claude Code"}{" "}
+                连通性测试与配置部署终端
               </span>
             </div>
           </div>
@@ -512,7 +700,7 @@ export function TerminalTestModal({
               type="button"
               onClick={onClose}
               className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
-              title={t("ui.51daeffe4774")}
+              title="关闭窗口"
             >
               <X size={15} />
             </button>
@@ -526,17 +714,17 @@ export function TerminalTestModal({
             type="button"
             onClick={handleCopyLogs}
             className="absolute top-3 right-3 z-10 flex items-center gap-1 px-2.5 py-1 rounded bg-[#21262d] hover:bg-[#30363d] text-slate-300 hover:text-white text-xs font-mono border border-[#30363d] shadow-sm transition-all"
-            title={t("ui.84e58fd9200c")}
+            title="一键复制终端完整输出"
           >
             {copied ? (
               <>
                 <Check size={12} className="text-emerald-400" />
-                <span className="text-emerald-400">{t("ui.e381a5763d5f")}</span>
+                <span className="text-emerald-400">已复制</span>
               </>
             ) : (
               <>
                 <Copy size={12} />
-                <span>{t("ui.c4a79c3aa684")}</span>
+                <span>复制日志</span>
               </>
             )}
           </button>
@@ -591,7 +779,7 @@ export function TerminalTestModal({
                 <span className="text-[#484f58] text-[11px]">
                   [{getNowTime()}]
                 </span>
-                <span className="text-yellow-400">{t("ui.bfb193459a8e")}</span>
+                <span className="text-yellow-400">正在与服务节点通信中</span>
                 <span className="inline-block w-2 h-3.5 bg-yellow-400 animate-pulse align-middle" />
               </div>
             )}
@@ -605,139 +793,170 @@ export function TerminalTestModal({
               <div className="flex items-center gap-2">
                 <RotateCcw size={14} className="text-amber-400" />
                 <span className="text-xs font-semibold text-slate-200">
-                  {t("ui.f9b86bce0394")}
+                  配置已部署成功，是否立即重启客户端应用新配置？
                 </span>
               </div>
               <span className="text-[11px] text-slate-400">
-                {type === "codex"
-                  ? chatgptRunning || codexRunning
-                    ? t("ui.28b40b0fe4fb")
-                    : t("ui.84e2302aa3a5")
+                {type === "chatgpt"
+                  ? chatgptRunning
+                    ? "检测到 ChatGPT 客户端运行中"
+                    : "当前未运行"
                   : type === "workbuddy"
                     ? workbuddyRunning
-                      ? t("ui.47a6da337257")
-                      : t("ui.84e2302aa3a5")
+                      ? "检测到 WorkBuddy 运行中 (新模型已热重载生效)"
+                      : "当前未运行"
                     : type === "acciowork"
                       ? accioRunning
-                        ? t("ui.39c765fede2b")
-                        : t("ui.84e2302aa3a5")
-                      : claudeRunning
-                        ? t("ui.99707caa56ad")
-                        : t("ui.84e2302aa3a5")}
+                        ? "检测到 Accio Work 客户端运行中"
+                        : "当前未运行"
+                      : type === "cursor"
+                        ? cursorRunning
+                          ? "检测到 Cursor 客户端运行中"
+                          : "当前未运行"
+                        : type === "dsh"
+                          ? dshRunning
+                            ? "检测到 DeepSeek Harness 运行中 (重启后生效)"
+                            : "当前未运行"
+                        : claudeRunning
+                          ? "检测到 CLI 运行中"
+                          : "当前未运行"}
               </span>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/5">
               <div className="flex items-center gap-2 flex-wrap">
-                {type === "codex" ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void handleRestart("chatgpt")}
+                {type === "chatgpt" ? (
+                  <ButtonToLoaderToSuccess
+                      accent="emerald"
                       disabled={restartingTarget !== null}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition-colors shadow-xs cursor-pointer disabled:opacity-60"
-                      title={t("ui.28881043acf5")}
-                    >
-                      {restartingTarget === "chatgpt" ? (
-                        <Loader2 size={13} className="animate-spin" />
-                      ) : (
-                        <OpenAIIcon size={13} />
-                      )}
-                      <span>
-                        {chatgptRunning
-                          ? t("ui.17aac127db67")
-                          : t("ui.92e1f8464168")}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleRestart("codex")}
-                      disabled={restartingTarget !== null}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors shadow-xs cursor-pointer disabled:opacity-60"
-                      title={t("ui.f1654bee1b18")}
-                    >
-                      {restartingTarget === "codex" ? (
-                        <Loader2 size={13} className="animate-spin" />
-                      ) : (
-                        <Terminal size={13} />
-                      )}
-                      <span>
-                        {codexRunning
-                          ? t("ui.d52b6a23c5ae")
-                          : t("ui.d2cee6b50ee0")}
-                      </span>
-                    </button>
-                  </>
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium min-w-[155px]"
+                      idleLabel={
+                        <>
+                          <OpenAIIcon size={13} />
+                          <span>
+                            {chatgptRunning
+                              ? "重启 ChatGPT 客户端"
+                              : "启动 ChatGPT 客户端"}
+                          </span>
+                        </>
+                      }
+                      successLabel="ChatGPT 已拉起"
+                      resetAfterMs={3000}
+                      holdMs={800}
+                      onAction={() => handleRestart("chatgpt")}
+                    />
                 ) : type === "workbuddy" ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleRestart("workbuddy")}
+                  <ButtonToLoaderToSuccess
+                    accent="emerald"
                     disabled={restartingTarget !== null}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition-colors shadow-xs cursor-pointer disabled:opacity-60"
-                    title={t("ui.0ae4f9efc764")}
-                  >
-                    {restartingTarget === "workbuddy" ? (
-                      <Loader2 size={13} className="animate-spin" />
-                    ) : (
-                      <WorkbuddyIcon size={13} />
-                    )}
-                    <span>
-                      {workbuddyRunning
-                        ? t("ui.0ae4f9efc764")
-                        : t("ui.0cbcd0104964")}
-                    </span>
-                  </button>
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium min-w-[165px]"
+                    idleLabel={
+                      <>
+                        <WorkbuddyIcon size={13} />
+                        <span>
+                          {workbuddyRunning
+                            ? "重启 WorkBuddy 客户端"
+                            : "启动 WorkBuddy 客户端"}
+                        </span>
+                      </>
+                    }
+                    successLabel="WorkBuddy 已拉起"
+                    resetAfterMs={3000}
+                    holdMs={800}
+                    onAction={() => handleRestart("workbuddy")}
+                  />
                 ) : type === "acciowork" ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleRestart("acciowork")}
+                  <ButtonToLoaderToSuccess
+                    accent="orange"
                     disabled={restartingTarget !== null}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-medium transition-colors shadow-xs cursor-pointer disabled:opacity-60"
-                    title={t("ui.e0f47371ec38")}
-                  >
-                    {restartingTarget === "acciowork" ? (
-                      <Loader2 size={13} className="animate-spin" />
-                    ) : (
-                      <AccioWorkIcon size={13} />
-                    )}
-                    <span>
-                      {accioRunning
-                        ? t("ui.0b55da31ff5b")
-                        : t("ui.a1074b0bd0d3")}
-                    </span>
-                  </button>
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium min-w-[165px]"
+                    idleLabel={
+                      <>
+                        <AccioWorkIcon size={13} />
+                        <span>
+                          {accioRunning
+                            ? "重启 Accio Work 客户端"
+                            : "启动 Accio Work 客户端"}
+                        </span>
+                      </>
+                    }
+                    successLabel="Accio Work 已拉起"
+                    resetAfterMs={3000}
+                    holdMs={800}
+                    onAction={() => handleRestart("acciowork")}
+                  />
+                ) : type === "cursor" ? (
+                  <ButtonToLoaderToSuccess
+                    accent="blue"
+                    disabled={restartingTarget !== null}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium min-w-[165px]"
+                    idleLabel={
+                      <>
+                        <CursorIcon size={13} />
+                        <span>
+                          {cursorRunning
+                            ? "重启 Cursor 客户端"
+                            : "启动 Cursor 客户端"}
+                        </span>
+                      </>
+                    }
+                    successLabel="Cursor 已拉起"
+                    resetAfterMs={3000}
+                    holdMs={800}
+                    onAction={() => handleRestart("cursor")}
+                  />
+                ) : type === "dsh" ? (
+                  <ButtonToLoaderToSuccess
+                    accent="blue"
+                    disabled={restartingTarget !== null}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium min-w-[185px]"
+                    idleLabel={
+                      <>
+                        <DeepSeekHarnessIcon size={13} />
+                        <span>
+                          {dshRunning
+                            ? "重启 DeepSeek Harness"
+                            : "启动 DeepSeek Harness"}
+                        </span>
+                      </>
+                    }
+                    successLabel="DeepSeek Harness 已拉起"
+                    resetAfterMs={3000}
+                    holdMs={800}
+                    onAction={() => handleRestart("dsh")}
+                  />
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleRestart("claude")}
+                  <ButtonToLoaderToSuccess
+                    accent="purple"
                     disabled={restartingTarget !== null}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-medium transition-colors shadow-xs cursor-pointer disabled:opacity-60"
-                    title={t("ui.1623c103096f")}
-                  >
-                    {restartingTarget === "claude" ? (
-                      <Loader2 size={13} className="animate-spin" />
-                    ) : (
-                      <ClaudeIcon size={13} />
-                    )}
-                    <span>
-                      {claudeRunning
-                        ? t("ui.f4c03db2cf50")
-                        : t("ui.c929987d5a5f")}
-                    </span>
-                  </button>
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium min-w-[165px]"
+                    idleLabel={
+                      <>
+                        <ClaudeIcon size={13} />
+                        <span>
+                          {claudeRunning
+                            ? "重启 Claude Code 终端"
+                            : "启动 Claude Code 终端"}
+                        </span>
+                      </>
+                    }
+                    successLabel="Claude Code 已拉起"
+                    resetAfterMs={3000}
+                    holdMs={800}
+                    onAction={() => handleRestart("claude")}
+                  />
                 )}
               </div>
 
               <button
                 type="button"
                 onClick={() => {
-                  toast.info(t("ui.74702223fcc3"));
+                  toast.info("已保存配置，请稍后手动重启客户端生效");
                   onClose();
                 }}
                 className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
               >
-                {t("ui.ff72a4f2a62f")}
+                稍后自行重启
               </button>
             </div>
           </div>
@@ -749,14 +968,16 @@ export function TerminalTestModal({
             {status === "running" && (
               <>
                 <Loader2 size={16} className="animate-spin text-blue-400" />
-                <span className="text-slate-300">{t("ui.ecb9ba66c1f3")}</span>
+                <span className="text-slate-300">
+                  正在发送探测请求并验证网络握手...
+                </span>
               </>
             )}
             {status === "success" && (
               <>
                 <CheckCircle2 size={16} className="text-emerald-400" />
                 <span className="text-emerald-400 font-medium">
-                  {t("ui.f65f16c34ec6")}
+                  测试通过，配置已生效！
                 </span>
               </>
             )}
@@ -764,7 +985,7 @@ export function TerminalTestModal({
               <>
                 <XCircle size={16} className="text-rose-400" />
                 <span className="text-rose-400 font-medium">
-                  {t("ui.f5ce87595c83")}
+                  测试未通过，请检查错误提示
                 </span>
               </>
             )}
@@ -775,10 +996,10 @@ export function TerminalTestModal({
               <button
                 type="button"
                 onClick={runTestAndSave}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors shadow-sm"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white transition-colors cursor-pointer shadow-xs"
               >
                 <RefreshCw size={13} />
-                <span>{t("ui.3c2358b2ec16")}</span>
+                <span>重新测试</span>
               </button>
             )}
 
@@ -789,11 +1010,11 @@ export function TerminalTestModal({
             >
               {status === "success"
                 ? countdown !== null
-                  ? t("ui.06fb010bba09", { v0: countdown })
-                  : t("ui.33246f6a5e5b")
+                  ? `完成 (${countdown}s)`
+                  : "完成"
                 : status === "running"
-                  ? t("common.cancel")
-                  : t("common.close")}
+                  ? "取消"
+                  : "关闭"}
             </button>
           </div>
         </div>

@@ -1,9 +1,29 @@
 "use strict";
 
-const CURRENT_VERSION = "v0.5.20";
-const GITHUB_REPO = "TF49/AI-Helper";
+const CURRENT_VERSION = "v1.0.90";
+const GITHUB_REPO = "xiaoer0215/n";
 const GITHUB_RELEASES_URL = "https://github.com/" + GITHUB_REPO + "/releases";
 const GHFAST_PREFIX = "https://ghfast.top/";
+
+// macOS Apple Silicon 安装包：fork 维护者发布的 Developer ID 签名 + Apple 公证版本（tag 形如 vX.Y.Z-macos.N），
+// 首次打开不会出现“已损坏 / 无法验证开发者”。版本与本仓库独立，不读取 version.json 中的 macOS 字段。
+// 这一行由 scripts/sync-website.js 根据 scripts/macos-signed-build.json 自动写入，请勿手改。
+const MACOS_SIGNED_BUILD = {"repo":"xiaoer0215/n","tag":"v1.0.90","ossArm64Url":""};
+const MAC_ARM64 = (function () {
+  const tag = MACOS_SIGNED_BUILD.tag;
+  const fileName = "AI-Helper-" + tag + "-macOS-aarch64.dmg";
+  const githubUrl = "https://github.com/" + MACOS_SIGNED_BUILD.repo + "/releases/download/" + tag + "/" + fileName;
+  return {
+    tag: tag,
+    fileName: fileName,
+    githubUrl: githubUrl,
+    // 本站镜像由服务器上的 scripts/sync-mirror.sh 从上面的 GitHub 地址拉取并校验 SHA-256
+    directUrl: "https://ne.aineapi.com/downloads/nez-api/" + fileName,
+    fastUrl: GHFAST_PREFIX + githubUrl,
+    ossUrl: MACOS_SIGNED_BUILD.ossArm64Url || "",
+    releasePageUrl: "https://github.com/" + MACOS_SIGNED_BUILD.repo + "/releases/tag/" + tag
+  };
+})();
 
 const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)");
 const MOBILE_VIEW = window.matchMedia("(max-width: 767px)");
@@ -11,49 +31,67 @@ const FINE_POINTER = window.matchMedia("(hover: hover) and (pointer: fine)");
 
 const SIMULATOR_DATA = {
   chatgpt: {
-    title: "OpenAI Codex 配置中心",
+    title: "ChatGPT 桌面端配置中心",
     desc: "统一管理 ~/.codex/config.toml，并兼容 Store 隔离包与 Win32 原生版。",
     configPath: "~/.codex/config.toml",
     apiUrl: "https://api.openai.com/v1",
-    model: "gpt-4o",
-    chips: ["gpt-4o", "gpt-4o-mini", "o1", "o3-mini"],
-    groupName: "SVIP-Codex-HighSpeed",
+    model: "gpt-5.6-sol",
+    chips: ["gpt-5.6-sol", "gpt-4o", "o1", "o3-mini"],
+    groupName: "Codex-不降质",
     groupRate: "99.9%",
-    groupLatency: "78ms",
-    status: "Codex 已就绪",
+    groupLatency: "75ms",
+    status: "ChatGPT 已就绪",
     sampleTokens: [
       "> [CONNECT] POST https://api.openai.com/v1",
-      "> [GROUP] Channel SVIP-Codex: 99.9% success · 78ms avg",
-      "> [STREAM] First token received · 78ms",
-      "✓ Codex gateway is ready"
+      "> [GROUP] Channel Codex-不降质: 99.9% success · 75ms avg",
+      "> [STREAM] High-fidelity token stream · 75ms",
+      "✓ ChatGPT desktop ready"
     ]
   },
   claude: {
     title: "Claude Code 配置托管",
-    desc: "集中维护 ~/.claude.json 与 settings.json，并快速切换常用模型。",
-    configPath: "~/.claude.json",
+    desc: "维护 ~/.claude/settings.json 中的 API 地址、Key 与模型，并快速切换常用模型。",
+    configPath: "~/.claude/settings.json",
     apiUrl: "https://api.anthropic.com/v1",
-    model: "claude-3-7-sonnet",
-    chips: ["claude-3-7-sonnet", "claude-3-5-sonnet", "claude-3-5-haiku"],
-    groupName: "ClaudeCode-Kiro-SVIP",
+    model: "claude-sonnet-5-5",
+    chips: ["claude-sonnet-5-5", "claude-3-7-sonnet", "claude-3-5-haiku"],
+    groupName: "Claude code Max",
     groupRate: "100%",
-    groupLatency: "142ms",
+    groupLatency: "138ms",
     status: "Claude 已接管",
     sampleTokens: [
       "> [CONNECT] POST https://api.anthropic.com/v1",
-      "> [GROUP] Channel ClaudeCode-Kiro: 100% success · 142ms avg",
-      "> [STREAM] Thinking channel ready",
+      "> [GROUP] Channel Claude code Max: 100% success · 138ms avg",
+      "> [STREAM] Extended Thinking & Prompt Caching ready",
       "✓ Claude Code is ready"
     ]
   },
+  cursor: {
+    title: "Cursor IDE 本地 Bridge 挂接",
+    desc: "集成 Connect-RPC 规范协议转译与一键修补挂接，精准拦截官方域名并支持多模态防护。",
+    configPath: "~/.ai-helper/cursor_config.json",
+    apiUrl: "http://127.0.0.1:8969",
+    model: "claude-sonnet-5-5",
+    chips: ["claude-sonnet-5-5", "glm-5.3", "gpt-5.6-sol", "deepseek-r1"],
+    groupName: "Claude code Max",
+    groupRate: "99.9%",
+    groupLatency: "42ms",
+    status: "Bridge 已挂接",
+    sampleTokens: [
+      "> [CONNECT] Connect-RPC h2c handshake on :8969",
+      "> [GROUP] Channel Claude code Max: 99.9% · 42ms avg",
+      "> [PATCH] Agent/Composer domain rewrite active",
+      "✓ Cursor Bridge is online"
+    ]
+  },
   workbuddy: {
-    title: "Workbuddy AI 工作流中枢",
-    desc: "写入 ~/.workbuddy-ai/models.json，并同步进程内环境变量。",
-    configPath: "~/.workbuddy-ai/models.json",
+    title: "WorkBuddy 多模型配置",
+    desc: "写入 ~/.workbuddy/models.json，并自动双向兼容 ~/.workbuddy-ai。",
+    configPath: "~/.workbuddy/models.json",
     apiUrl: "https://api.workbuddy.cn/v1",
-    model: "deepseek-coder",
-    chips: ["deepseek-coder", "claude-3.5-sonnet", "gpt-4o", "kimi-latest"],
-    groupName: "WorkBuddy-AllModels",
+    model: "glm-5.3",
+    chips: ["glm-5.3", "claude-sonnet-5-5", "deepseek-coder", "gpt-4o"],
+    groupName: "国产Token计划",
     groupRate: "99.4%",
     groupLatency: "65ms",
     status: "Workbuddy 已同步",
@@ -69,9 +107,9 @@ const SIMULATOR_DATA = {
     desc: "通过本地 RLab Bridge 转译网关，让 Accio Work 使用自定义第三方模型。",
     configPath: "~/.ai-helper/accio_config.json",
     apiUrl: "http://127.0.0.1:8787",
-    model: "gpt-4o",
-    chips: ["gpt-4o", "claude-3-7-sonnet", "deepseek-chat", "自定义模型"],
-    groupName: "Accio-Enterprise-Bridge",
+    model: "glm-5.3",
+    chips: ["glm-5.3", "gpt-5.6-sol", "claude-sonnet-5-5", "自定义模型"],
+    groupName: "国产Token计划",
     groupRate: "99.8%",
     groupLatency: "120ms",
     status: "Bridge 在线 :8787",
@@ -80,6 +118,24 @@ const SIMULATOR_DATA = {
       "> [GROUP] Bridge upstream verified · 99.8% SLA",
       "> [ROUTE] Custom model translation ready",
       "✓ Accio Work Bridge is online"
+    ]
+  },
+  dsh: {
+    title: "DeepSeek Harness 按协议分流",
+    desc: "按模型协议写入 aihelper-claude / aihelper-codex / aihelper-cn 三条路由，自建路由、注释与官方账号路由原样保留。",
+    configPath: "~/.dsh/profiles/desktop/cordis.patch.yml",
+    apiUrl: "https://ne.aineapi.com/",
+    model: "deepseek-v4.1-flash",
+    chips: ["deepseek-v4.1-flash", "glm-5.3", "claude-sonnet-5-5", "gpt-5.6-sol"],
+    groupName: "国产Token计划",
+    groupRate: "99.9%",
+    groupLatency: "58ms",
+    status: "3 条路由已就绪",
+    sampleTokens: [
+      "> [MODELS] 拉取 Key 下全部可对话模型",
+      "> [ROUTE] aihelper-cn · aihelper-claude · aihelper-codex",
+      "> [MERGE] 自建路由 · 注释 · !!js 原样保留",
+      "✓ DeepSeek Harness routes ready"
     ]
   },
   paths: {
@@ -104,15 +160,15 @@ const SIMULATOR_DATA = {
 
 const GROUP_MONITOR_DATA = {
   chatgpt: {
-    groupName: "SVIP-Codex-HighSpeed",
-    tag: "Codex 流式专用",
+    groupName: "Codex-不降质",
+    tag: "ChatGPT 桌面端专用",
     successRate: 99.9,
-    latency: "78ms",
-    latencyVal: 78,
+    latency: "75ms",
+    latencyVal: 75,
     totalRequests: "18,420",
     failed: "0 熔断",
     statusText: "99.9% 运行极佳",
-    guide: "Codex 命令行深度依赖高并发流式代码补全与特定上游模型，自动绑定拥有专属流式权限的分组，拒绝补全超时。",
+    guide: "ChatGPT 官方桌面端深度依赖高保真流式输出与官方原版逻辑，自动对齐专属不降质分组，拒绝降级；ChatGPT 不能配置 Claude 模型。",
     ribbonPoints: [
       { rate: 100, lat: 76 }, { rate: 100, lat: 75 }, { rate: 100, lat: 78 }, { rate: 99.8, lat: 82 },
       { rate: 100, lat: 74 }, { rate: 100, lat: 77 }, { rate: 100, lat: 79 }, { rate: 100, lat: 75 },
@@ -123,15 +179,15 @@ const GROUP_MONITOR_DATA = {
     ]
   },
   claude: {
-    groupName: "ClaudeCode-Kiro-SVIP",
-    tag: "Anthropic 深度推理",
+    groupName: "Claude code Max",
+    tag: "Claude Code / Cursor 共用",
     successRate: 100.0,
-    latency: "142ms",
-    latencyVal: 142,
+    latency: "138ms",
+    latencyVal: 138,
     totalRequests: "12,850",
     failed: "0 熔断",
     statusText: "100% 满额可用",
-    guide: "Claude Code CLI 深度依赖原生流式协议、Extended Thinking 思考链推理与 Prompt Caching，专属通道彻底规避 400/404 错误。",
+    guide: "Claude Code CLI 深度依赖原生流式协议、Extended Thinking 深度思考链与 Prompt Caching，专属 Claude code Max 分组彻底规避 400/404 错误；Cursor 一键配置同样使用该分组。",
     ribbonPoints: [
       { rate: 100, lat: 140 }, { rate: 100, lat: 142 }, { rate: 100, lat: 139 }, { rate: 100, lat: 145 },
       { rate: 100, lat: 141 }, { rate: 100, lat: 144 }, { rate: 100, lat: 140 }, { rate: 100, lat: 142 },
@@ -141,16 +197,36 @@ const GROUP_MONITOR_DATA = {
       { rate: 100, lat: 140 }, { rate: 100, lat: 142 }, { rate: 100, lat: 144 }, { rate: 100, lat: 142 }
     ]
   },
+  cursor: {
+    groupName: "Claude code Max",
+    tag: "Cursor 自定义模型",
+    successRate: 99.9,
+    latency: "42ms",
+    latencyVal: 42,
+    totalRequests: "32,450",
+    failed: "0 熔断",
+    statusText: "99.9% 极速流式",
+    guide: "Cursor 一键配置使用 Claude code Max 分组的 Key（与 Claude Code 共用），默认预设 claude-sonnet-5-5。",
+    ribbonPoints: [
+      { rate: 100, lat: 41 }, { rate: 100, lat: 42 }, { rate: 100, lat: 40 }, { rate: 100, lat: 44 },
+      { rate: 100, lat: 42 }, { rate: 100, lat: 43 }, { rate: 100, lat: 41 }, { rate: 100, lat: 42 },
+      { rate: 100, lat: 40 }, { rate: 100, lat: 45 }, { rate: 100, lat: 42 }, { rate: 100, lat: 41 },
+      { rate: 100, lat: 43 }, { rate: 100, lat: 42 }, { rate: 100, lat: 41 }, { rate: 100, lat: 44 },
+      { rate: 100, lat: 42 }, { rate: 100, lat: 40 }, { rate: 100, lat: 43 }, { rate: 100, lat: 42 },
+      { rate: 100, lat: 41 }, { rate: 100, lat: 42 }, { rate: 100, lat: 44 }, { rate: 100, lat: 42 }
+    ]
+  },
   workbuddy: {
-    groupName: "WorkBuddy-AllModels",
-    tag: "多模型异构聚合",
+    groupName: "国产Token计划",
+    tag: "WorkBuddy models.json",
     successRate: 99.5,
     latency: "62ms",
     latencyVal: 62,
     totalRequests: "24,190",
     failed: "2 告警",
+    health: 96,
     statusText: "99.5% 优质可用",
-    guide: "聚合管理异构模型（DeepSeek、Claude、GPT-4o），自动路由至 models.json 中目标模型权限与配额全覆盖分组。",
+    guide: "WorkBuddy 一键配置使用国产Token计划分组的 Key，默认预设 glm-5.3，写入 ~/.workbuddy/models.json 后由 WorkBuddy 热重载即时生效。",
     ribbonPoints: [
       { rate: 100, lat: 58 }, { rate: 100, lat: 60 }, { rate: 99.2, lat: 68 }, { rate: 100, lat: 61 },
       { rate: 100, lat: 59 }, { rate: 100, lat: 62 }, { rate: 100, lat: 63 }, { rate: 100, lat: 60 },
@@ -161,15 +237,15 @@ const GROUP_MONITOR_DATA = {
     ]
   },
   acciowork: {
-    groupName: "Accio-Enterprise-Bridge",
-    tag: "企业级长链路网关",
+    groupName: "国产Token计划",
+    tag: "Accio Work 多 Agent 工作流",
     successRate: 99.8,
     latency: "115ms",
     latencyVal: 115,
     totalRequests: "9,640",
     failed: "0 熔断",
     statusText: "99.8% 高度稳定",
-    guide: "专为 Accio Work 多 Agent 长链路复杂工作流设计，Rust 本地 Bridge 专属稳定中转，保障长时间无断连。",
+    guide: "Accio Work 一键配置与 WorkBuddy、DeepSeek Harness 共用国产Token计划分组的 Key，默认预设 glm-5.3；账号下缺少该分组 Key 时会在登录后自动创建并继续写入。",
     ribbonPoints: [
       { rate: 100, lat: 112 }, { rate: 100, lat: 114 }, { rate: 100, lat: 118 }, { rate: 100, lat: 115 },
       { rate: 100, lat: 113 }, { rate: 100, lat: 116 }, { rate: 99.8, lat: 122 }, { rate: 100, lat: 115 },
@@ -177,6 +253,25 @@ const GROUP_MONITOR_DATA = {
       { rate: 100, lat: 116 }, { rate: 100, lat: 112 }, { rate: 100, lat: 114 }, { rate: 100, lat: 118 },
       { rate: 100, lat: 115 }, { rate: 100, lat: 113 }, { rate: 100, lat: 116 }, { rate: 100, lat: 114 },
       { rate: 100, lat: 115 }, { rate: 100, lat: 117 }, { rate: 100, lat: 113 }, { rate: 100, lat: 115 }
+    ]
+  },
+  dsh: {
+    groupName: "国产Token计划",
+    tag: "DeepSeek Harness 协议分流",
+    successRate: 99.9,
+    latency: "58ms",
+    latencyVal: 58,
+    totalRequests: "15,360",
+    failed: "0 熔断",
+    statusText: "99.9% 三路由在线",
+    guide: "DeepSeek Harness 一键配置使用国产Token计划分组的 Key，写入该 Key 下全部可对话模型，默认 deepseek-v4.1-flash；Claude、GPT 与国产模型按协议自动分流到三条 aihelper-* 路由。",
+    ribbonPoints: [
+      { rate: 100, lat: 57 }, { rate: 100, lat: 58 }, { rate: 100, lat: 56 }, { rate: 100, lat: 60 },
+      { rate: 100, lat: 58 }, { rate: 100, lat: 59 }, { rate: 99.8, lat: 64 }, { rate: 100, lat: 58 },
+      { rate: 100, lat: 57 }, { rate: 100, lat: 59 }, { rate: 100, lat: 58 }, { rate: 100, lat: 56 },
+      { rate: 100, lat: 58 }, { rate: 100, lat: 60 }, { rate: 100, lat: 57 }, { rate: 100, lat: 58 },
+      { rate: 100, lat: 59 }, { rate: 100, lat: 57 }, { rate: 100, lat: 58 }, { rate: 100, lat: 61 },
+      { rate: 100, lat: 58 }, { rate: 100, lat: 57 }, { rate: 100, lat: 59 }, { rate: 100, lat: 58 }
     ]
   }
 };
@@ -187,23 +282,25 @@ const SCENES = [
     tab: "chatgpt",
     overline: "SCENE 01 · DISCOVERY",
     workspaceTitle: "正在发现本机 AI 开发环境",
-    workspaceDesc: "自动扫描 PATH、NPM 全局脚本与 Store 隔离包，定位全部可用客户端。",
+    workspaceDesc: "自动扫描 PATH、注册表、NPM 全局脚本、Store 隔离包与 Spotlight，定位全部 6 款可用客户端。",
     status: "扫描完成",
     copyTitle: "自动发现，不再手动翻路径。",
-    copyBody: "启动即感知 Claude Code、Codex、Workbuddy 与 Accio Work 的安装位置和运行状态，并自动纠偏失效路径。",
-    bullets: ["PATH 与 NPM 全局脚本扫描", "Store 隔离包智能识别", "异常路径自动修复"],
+    copyBody: "启动即感知 Cursor、Claude Code、ChatGPT、Workbuddy、Accio Work 与 DeepSeek Harness 的安装位置和运行状态，并自动纠偏失效路径。",
+    bullets: ["PATH 与 NPM 全局脚本扫描", "Win32 注册表与 macOS Spotlight 深度探测", "Cursor Connect-RPC 与 Accio Bridge 自动挂接"],
     terminal: [
-      "> scanning PATH and package locations...",
-      "✓ OpenAI Codex · Win32",
+      "> scanning PATH, Registry, NPM & Spotlight...",
+      "✓ ChatGPT Desktop · Win32 / Store",
       "✓ Claude Code · NPM global",
+      "✓ Cursor IDE · Connect-RPC Bridge",
       "✓ Workbuddy · Native client",
-      "✓ Accio Work · RLab Bridge"
+      "✓ Accio Work · RLab Bridge :8787",
+      "✓ DeepSeek Harness · Desktop profile"
     ],
-    latency: "4 AGENTS FOUND",
+    latency: "6 AGENTS MATRIX",
     action: "环境扫描完成",
     writeMode: "complete",
     showDiscovery: true,
-    mobileRows: [["Codex", "Win32 · 已发现"], ["Claude Code", "NPM · 已发现"], ["Workbuddy", "Native · 已发现"], ["Accio Work", "Bridge · 已发现"]]
+    mobileRows: [["ChatGPT Desktop", "Win32 / Store"], ["Claude Code", "NPM · 已发现"], ["Cursor IDE", "Bridge · 已就绪"], ["Workbuddy", "Native · 已发现"], ["Accio Work", "Bridge · 已发现"], ["DeepSeek Harness", "Desktop · 已发现"]]
   },
   {
     id: "configure",
@@ -217,7 +314,7 @@ const SCENES = [
     bullets: ["按 Agent 加载专属配置格式", "模型芯片快速切换", "配置文件原生直达"],
     terminal: [
       "> profile: claude-code",
-      "> config: ~/.claude.json",
+      "> config: ~/.claude/settings.json",
       "> model: claude-3-7-sonnet",
       "✓ Configuration loaded"
     ],
@@ -225,7 +322,7 @@ const SCENES = [
     action: "保存当前配置",
     writeMode: "idle",
     showDiscovery: false,
-    mobileRows: [["配置文件", "~/.claude.json"], ["API 网关", "api.anthropic.com"], ["默认模型", "claude-3-7-sonnet"]]
+    mobileRows: [["配置文件", "~/.claude/settings.json"], ["API 网关", "api.anthropic.com"], ["默认模型", "claude-sonnet-5-5"]]
   },
   {
     id: "stream",
@@ -558,7 +655,7 @@ function initHeroMotion() {
     .from(".hero-brand-mark", { opacity: 0, y: 18, scale: 0.82, rotate: -6, duration: 0.72, delay: 0.08 })
     .from(".hero-eyebrow", { opacity: 0, y: 16, duration: 0.58 }, "-=0.34")
     .from(".hero-line > span", { yPercent: 115, rotateX: -12, filter: "blur(10px)", duration: 1.05, stagger: 0.12 }, "-=0.32")
-    .from(".hero-lead", { opacity: 0, y: 22, filter: "blur(5px)", duration: 0.78 }, "-=0.5")
+    .from(".hero-lead, .hero-updated", { opacity: 0, y: 22, filter: "blur(5px)", duration: 0.78 }, "-=0.5")
     .from(".hero-actions", { opacity: 0, y: 18, duration: 0.62, clearProps: "transform" }, "-=0.42")
     .from(".hero-platform-pills", { opacity: 0, y: 14, duration: 0.52, clearProps: "transform" }, "-=0.38")
     .from(".hero-trust li", { opacity: 0, y: 12, duration: 0.45, stagger: 0.07, clearProps: "transform" }, "-=0.36")
@@ -1037,12 +1134,17 @@ function initFaq() {
 function initUtilityActions() {
   const cloneButton = document.getElementById("copy-clone-command");
   if (cloneButton) cloneButton.addEventListener("click", function () {
-    copyToClipboard("git clone https://github.com/TF49/AI-Helper.git", "Git 克隆命令已复制");
+    copyToClipboard("git clone https://github.com/xiaoer0215/n.git", "Git 克隆命令已复制");
   });
 
-  document.querySelectorAll("#btn-copy-checksum, .btn-copy-checksum-mac").forEach(function (btn) {
+  document.querySelectorAll("#btn-copy-checksum").forEach(function (btn) {
     btn.addEventListener("click", function () {
       copyToClipboard(activeReleasePageUrl, "官方发布页链接已复制");
+    });
+  });
+  document.querySelectorAll(".btn-copy-checksum-mac").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      copyToClipboard(MAC_ARM64.releasePageUrl, "macOS 签名版发布页链接已复制");
     });
   });
 
@@ -1100,10 +1202,8 @@ function updateHeroPlatformUI(platform, updateDownloadTable) {
   let btnLabel = "";
 
   if (platform === "macos") {
-    downloadUrl = (latestReleaseData && latestReleaseData.macArm64Url)
-      ? latestReleaseData.macArm64Url
-      : (GITHUB_RELEASES_URL + "/download/" + tag + "/AI-Helper-" + tag + "-macOS-aarch64.dmg");
-    btnLabel = "立即下载 macOS 安装包 (" + tag + ")";
+    downloadUrl = MAC_ARM64.directUrl;
+    btnLabel = "立即下载 macOS 安装包 (" + MAC_ARM64.tag + ")";
   } else {
     downloadUrl = (latestReleaseData && latestReleaseData.setupUrl)
       ? latestReleaseData.setupUrl
@@ -1127,9 +1227,8 @@ function updateHeroPlatformUI(platform, updateDownloadTable) {
   });
 
   // 更新校验和展示文件名
-  const macArm64FileName = (latestReleaseData && latestReleaseData.macArm64FileName) || ("AI-Helper-" + tag + "-macOS-aarch64.dmg");
   const setupFileName = (latestReleaseData && latestReleaseData.setupFileName) || ("AI-Helper-" + tag + "-Windows-x64-Setup.exe");
-  setText("checksum-setup-filename", platform === "macos" ? macArm64FileName : setupFileName);
+  setText("checksum-setup-filename", platform === "macos" ? MAC_ARM64.fileName : setupFileName);
 
   // 同步联动下方下载专区选项卡（静默切换面板，不引发任何页面滚动或跳转）
   if (updateDownloadTable && typeof window.switchDlTab === "function") {
@@ -1143,17 +1242,14 @@ function applyReleaseData(data) {
   const tag = data.tag.indexOf("v") === 0 ? data.tag : "v" + data.tag;
   const setupFileName = data.setupFileName || "AI-Helper-" + tag + "-Windows-x64-Setup.exe";
   const zipFileName = "AI-Helper-" + tag + "-Windows-x64-Standalone.zip";
-  const macArm64FileName = data.macArm64FileName || "AI-Helper-" + tag + "-macOS-aarch64.dmg";
   const macX64FileName = data.macX64FileName || "AI-Helper-" + tag + "-macOS-x64.dmg";
 
   const setupUrl = data.setupUrl || GITHUB_RELEASES_URL + "/download/" + tag + "/" + setupFileName;
   const zipUrl = data.zipUrl || GITHUB_RELEASES_URL + "/download/" + tag + "/" + zipFileName;
-  const macArm64Url = data.macArm64Url || GITHUB_RELEASES_URL + "/download/" + tag + "/" + macArm64FileName;
   const macX64Url = data.macX64Url || GITHUB_RELEASES_URL + "/download/" + tag + "/" + macX64FileName;
 
   const fastSetupUrl = data.fastSetupUrl || GHFAST_PREFIX + setupUrl;
   const fastZipUrl = data.fastZipUrl || GHFAST_PREFIX + zipUrl;
-  const fastMacArm64Url = data.fastMacArm64Url || GHFAST_PREFIX + macArm64Url;
   const fastMacX64Url = data.fastMacX64Url || GHFAST_PREFIX + macX64Url;
 
   activeReleasePageUrl = data.releasePageUrl || GITHUB_RELEASES_URL + "/tag/" + tag;
@@ -1166,9 +1262,9 @@ function applyReleaseData(data) {
   setLink("link-dl-zip", zipUrl);
   setLink("link-dl-fast-zip", fastZipUrl);
 
-  // macOS 下载链接
-  setLink("link-dl-mac-arm64", macArm64Url);
-  setLink("link-dl-mac-arm64-fast", fastMacArm64Url);
+  // macOS 下载链接（Apple Silicon 固定使用已签名公证的 MAC_ARM64，不受 version.json 影响）
+  setLink("link-dl-mac-arm64", MAC_ARM64.directUrl);
+  setLink("link-dl-mac-arm64-fast", MAC_ARM64.fastUrl);
   setLink("link-dl-mac-x64", macX64Url);
   setLink("link-dl-mac-x64-fast", fastMacX64Url);
 
@@ -1186,7 +1282,7 @@ async function initReleaseInfo() {
     "/downloads/version.json",
     "./version.json",
     "./download-config.json",
-    "https://helper.bob-api.com/downloads/version.json"
+    "https://ne.aineapi.com/downloads/nez-api/version.json"
   ];
 
   for (const endpoint of versionEndpoints) {
@@ -1199,11 +1295,7 @@ async function initReleaseInfo() {
           const ossUrl = data.ossSetupDownloadUrl || (data.channels && data.channels.oss && data.channels.oss.downloadUrl);
           const mirrorUrl = data.fastSetupDownloadUrl || (data.channels && data.channels.mirror && data.channels.mirror.downloadUrl);
 
-          // macOS 分流
-          const macArm64Direct = data.macArm64DownloadUrl || (data.macosChannels && data.macosChannels.arm64 && data.macosChannels.arm64.direct);
-          const macArm64Oss = data.ossMacArm64DownloadUrl || (data.macosChannels && data.macosChannels.arm64 && data.macosChannels.arm64.oss);
-          const macArm64Mirror = data.fastMacArm64DownloadUrl || (data.macosChannels && data.macosChannels.arm64 && data.macosChannels.arm64.mirror);
-
+          // macOS 分流（Apple Silicon 使用 MAC_ARM64，这里只读取 Intel）
           const macX64Direct = data.macX64DownloadUrl || (data.macosChannels && data.macosChannels.x64 && data.macosChannels.x64.direct);
           const macX64Mirror = data.fastMacX64DownloadUrl || (data.macosChannels && data.macosChannels.x64 && data.macosChannels.x64.mirror);
 
@@ -1214,14 +1306,10 @@ async function initReleaseInfo() {
             zipUrl: data.zipDownloadUrl,
             fastSetupUrl: mirrorUrl,
             fastZipUrl: data.fastZipDownloadUrl,
-            macArm64Url: macArm64Direct,
-            ossMacArm64DownloadUrl: macArm64Oss,
-            fastMacArm64Url: macArm64Mirror,
             macX64Url: macX64Direct,
             fastMacX64Url: macX64Mirror,
             releasePageUrl: data.releasePageUrl,
             setupFileName: data.setupFileName,
-            macArm64FileName: data.macArm64FileName,
             macX64FileName: data.macX64FileName
           });
           return;
@@ -1546,6 +1634,13 @@ function initGroupMonitorSection() {
 
     setText("hud-metric-requests", data.totalRequests);
     setText("hud-metric-failed", data.failed);
+    setText("hud-metric-health", "健康指数 " + (data.health || 100));
+    const failedEl = document.getElementById("hud-metric-failed");
+    if (failedEl) {
+      const hasWarning = data.failed.indexOf("0 ") !== 0;
+      failedEl.classList.toggle("text-emerald", !hasWarning);
+      failedEl.classList.toggle("text-amber", hasWarning);
+    }
 
     // 4. 渲染三大图表视图
     renderRibbonView(data.ribbonPoints, animateBars);
@@ -1560,7 +1655,7 @@ function initGroupMonitorSection() {
 
     points.forEach(function (pt, idx) {
       const seg = document.createElement("div");
-      seg.className = "ribbon-segment" + (pt.rate < 99.5 ? " rate-jitter" : pt.rate < 100 ? " rate-99" : "");
+      seg.className = "ribbon-segment" + (pt.rate < 95 ? " rate-jitter" : pt.rate < 100 ? " rate-99" : "");
       seg.title = "时间桶 #" + (idx + 1) + " (5分钟) · 可用率: " + pt.rate + "% · 平均时延: " + pt.lat + "ms";
       track.appendChild(seg);
     });
@@ -1583,13 +1678,25 @@ function initGroupMonitorSection() {
     const height = 70;
     const step = width / (points.length - 1);
 
-    const minLat = 50;
-    const maxLat = 160;
+    const lats = points.map(function (pt) { return pt.lat; });
+    const minLat = Math.min.apply(null, lats);
+    const maxLat = Math.max.apply(null, lats);
+    const avgLat = lats.reduce(function (a, b) { return a + b; }, 0) / lats.length;
+    // 以均值为中心、至少 ±10% 的纵轴范围，避免小幅抖动被放大成剧烈波形
+    const half = Math.max((maxLat - minLat) / 2, avgLat * 0.1);
+    const lo = avgLat - half;
+    const hi = avgLat + half;
     const coords = points.map(function (pt, i) {
-      const norm = (pt.lat - minLat) / (maxLat - minLat);
-      const y = Math.max(12, Math.min(58, height - (norm * (height - 24) + 12)));
+      const norm = (pt.lat - lo) / (hi - lo);
+      const y = Math.max(8, Math.min(62, height - (norm * (height - 16) + 8)));
       return { x: i * step, y: y };
     });
+
+    setText("area-lat-range", minLat + "ms ~ " + maxLat + "ms");
+    // 抖动率 = TTFT 标准差 / 均值（变异系数）
+    const variance = lats.reduce(function (acc, v) { return acc + (v - avgLat) * (v - avgLat); }, 0) / lats.length;
+    const jitter = (Math.sqrt(variance) / avgLat) * 100;
+    setText("area-jitter", "< " + Math.max(0.1, Math.ceil(jitter * 10) / 10).toFixed(1) + "%");
 
     let d = "M " + coords[0].x.toFixed(1) + " " + coords[0].y.toFixed(1);
     for (let i = 1; i < coords.length; i++) {
@@ -1635,20 +1742,39 @@ function initGroupMonitorSection() {
     }
   }
 
-  // 1. Tab 切换
-  tabs.forEach(function (button) {
+  // 1. Tab 切换（支持方向键 / Home / End 漫游焦点）
+  const panel = document.getElementById("group-monitor-panel");
+
+  function selectTab(button, focus) {
+    const key = button.getAttribute("data-group-key");
+    if (!key) return;
+    if (focus) button.focus();
+    if (key === activeKey) return;
+
+    tabs.forEach(function (t) {
+      const isActive = t === button;
+      t.classList.toggle("active", isActive);
+      t.setAttribute("aria-selected", isActive ? "true" : "false");
+      t.setAttribute("tabindex", isActive ? "0" : "-1");
+    });
+    if (panel && button.id) panel.setAttribute("aria-labelledby", button.id);
+
+    renderGroupData(key, true);
+  }
+
+  tabs.forEach(function (button, index) {
     button.addEventListener("click", function () {
-      const key = button.getAttribute("data-group-key");
-      if (!key || key === activeKey) return;
-
-      tabs.forEach(function (t) {
-        t.classList.remove("active");
-        t.setAttribute("aria-selected", "false");
-      });
-      button.classList.add("active");
-      button.setAttribute("aria-selected", "true");
-
-      renderGroupData(key, true);
+      selectTab(button, false);
+    });
+    button.addEventListener("keydown", function (event) {
+      let next = -1;
+      if (event.key === "ArrowRight" || event.key === "ArrowDown") next = (index + 1) % tabs.length;
+      else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = (index - 1 + tabs.length) % tabs.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = tabs.length - 1;
+      if (next < 0) return;
+      event.preventDefault();
+      selectTab(tabs[next], true);
     });
   });
 
@@ -1658,8 +1784,11 @@ function initGroupMonitorSection() {
       const mode = btn.getAttribute("data-mode");
       if (!mode || mode === activeMode) return;
 
-      modeButtons.forEach(function (b) { b.classList.remove("active"); });
-      btn.classList.add("active");
+      modeButtons.forEach(function (b) {
+        const isActive = b === btn;
+        b.classList.toggle("active", isActive);
+        b.setAttribute("aria-checked", isActive ? "true" : "false");
+      });
       activeMode = mode;
 
       const views = [
@@ -2093,6 +2222,13 @@ function initCrossPlatformFeatures() {
   updateHeroPlatformUI(userOS, true);
 
   // 4.2 演示模拟器视界模式切换 (macOS 红绿灯 / Windows 双模)
+  function setStripDescriptions(descs) {
+    descs.forEach(function (text, index) {
+      const el = document.getElementById("strip-item-" + (index + 1) + "-desc");
+      if (el) el.textContent = text;
+    });
+  }
+
   const simOsButtons = document.querySelectorAll(".win-os-btn");
   const productFrame = document.getElementById("product-frame");
   const windowControls = document.getElementById("window-controls");
@@ -2108,14 +2244,14 @@ function initCrossPlatformFeatures() {
         if (windowControls) windowControls.style.display = "none";
         if (windowTitle) windowTitle.textContent = "AI Helper · macOS Sonoma (Apple Silicon)";
 
-        const s1 = document.getElementById("strip-item-1-desc");
-        const s2 = document.getElementById("strip-item-2-desc");
-        const s3 = document.getElementById("strip-item-3-desc");
-        const s4 = document.getElementById("strip-item-4-desc");
-        if (s1) s1.textContent = "~/.codex/config.toml (Native)";
-        if (s2) s2.textContent = "/usr/local/bin/claude (Homebrew)";
-        if (s3) s3.textContent = "~/.workbuddy-ai/models.json";
-        if (s4) s4.textContent = "Bridge :8787 (AppleScript Terminal)";
+        setStripDescriptions([
+          "~/.codex/config.toml (Native)",
+          "/usr/local/bin/claude (Homebrew)",
+          "Bridge :8969 (Spotlight)",
+          "~/.workbuddy/models.json",
+          "Bridge :8787 (AppleScript Terminal)",
+          "/Applications · ~/.dsh"
+        ]);
 
         showToast("已切换至 macOS 原生红绿灯 Overlay 视界");
       } else {
@@ -2123,14 +2259,14 @@ function initCrossPlatformFeatures() {
         if (windowControls) windowControls.style.display = "";
         if (windowTitle) windowTitle.textContent = "AI Helper Studio";
 
-        const s1 = document.getElementById("strip-item-1-desc");
-        const s2 = document.getElementById("strip-item-2-desc");
-        const s3 = document.getElementById("strip-item-3-desc");
-        const s4 = document.getElementById("strip-item-4-desc");
-        if (s1) s1.textContent = "Win32 · 已发现";
-        if (s2) s2.textContent = "NPM · 已发现";
-        if (s3) s3.textContent = "Native · 已发现";
-        if (s4) s4.textContent = "Bridge · 已发现";
+        setStripDescriptions([
+          "Win32 & Store · 已发现",
+          "NPM · 已发现",
+          "Connect-RPC · 已就绪",
+          "Native · 已发现",
+          "RLab Bridge · 已挂接",
+          "Desktop · 已发现"
+        ]);
 
         showToast("已切换至 Windows 视界");
       }
@@ -2145,24 +2281,16 @@ function initCrossPlatformFeatures() {
     });
   }
 
-  // 4.4 macOS 阿里云 OSS 高速镜像拉起
+  // 4.4 macOS 阿里云 OSS 高速镜像：只有在 scripts/macos-signed-build.json 配置了 ossArm64Url 时才显示
   const btnMacOss = document.getElementById("btn-dl-mac-arm64-oss");
-  if (btnMacOss) {
-    btnMacOss.addEventListener("click", async function (e) {
+  if (btnMacOss && !MAC_ARM64.ossUrl) {
+    btnMacOss.style.display = "none";
+  } else if (btnMacOss) {
+    btnMacOss.addEventListener("click", function (e) {
       e.preventDefault();
-      const textSpan = document.getElementById("btn-dl-mac-arm64-oss-text") || btnMacOss;
-      const origText = textSpan.textContent;
-      textSpan.textContent = "正在获取 OSS 地址...";
-      showToast("正在获取阿里云 OSS macOS 安装包高速通道...");
-
       try {
-        let downloadUrl = "https://bobdong.oss-cn-beijing.aliyuncs.com/desktop/AI-Helper-" + CURRENT_VERSION + "-macOS-aarch64.dmg";
-        if (latestReleaseData && latestReleaseData.ossMacArm64DownloadUrl) {
-          downloadUrl = latestReleaseData.ossMacArm64DownloadUrl;
-        }
-
         const trigger = document.createElement("a");
-        trigger.href = downloadUrl;
+        trigger.href = MAC_ARM64.ossUrl;
         trigger.download = "";
         trigger.target = "_blank";
         trigger.rel = "noopener noreferrer";
@@ -2172,8 +2300,6 @@ function initCrossPlatformFeatures() {
         showToast("已成功拉起 macOS Apple Silicon DMG 下载");
       } catch (err) {
         showToast("拉起下载失败，请使用备用镜像");
-      } finally {
-        textSpan.textContent = origText;
       }
     });
   }

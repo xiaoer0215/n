@@ -1,7 +1,3 @@
-import WorkspaceActions from "./WorkspaceActions";
-import { useApiEndpointState } from "../lib/site-content";
-import { t, useLocale } from "../lib/i18n";
-import { useConfigReload } from "./ConfigChangeNotice";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -17,14 +13,16 @@ import {
   Sparkles,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { ToolHeadingIcon } from "./ToolIcon";
+import { ClaudeIcon } from "./BrandIcons";
 import { fetchClaudeModels, getClaudeConfig } from "../lib/api";
 import { ConfigPathBar } from "./ConfigPathBar";
 import { NodeCardSelector } from "./NodeCardSelector";
 import { ApiKeyInput } from "./ApiKeyInput";
+import { ChannelGroupMonitor } from "./ChannelGroupMonitor";
 import { ModelInput } from "./ModelInput";
 import { Label } from "./ui/label";
 import { cn } from "../lib/utils";
+import { PRESET_URLS } from "../types";
 import { useModelFetch } from "../lib/useModelFetch";
 import { useBoundTokenGroup } from "../lib/useBoundTokenGroup";
 import { SpotlightCard } from "./react-bits/SpotlightCard";
@@ -49,8 +47,7 @@ const stepVariants = {
 const TOTAL_STEPS = 4;
 
 export function ClaudePanel() {
-  useLocale();
-  const [url, setUrl] = useApiEndpointState();
+  const [url, setUrl] = useState<string>(PRESET_URLS[0]);
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");
   const [configExists, setConfigExists] = useState(false);
@@ -80,10 +77,10 @@ export function ClaudePanel() {
     try {
       const cfg = await getClaudeConfig();
       const loadedUrl = cfg.base_url?.trim();
-      if (loadedUrl) {
+      if (cfg.config_exists && loadedUrl) {
         setUrl(loadedUrl);
       } else {
-        setUrl("");
+        setUrl(PRESET_URLS[0]);
       }
       setApiKey(cfg.api_key || "");
       setModel(cfg.model || "");
@@ -95,13 +92,12 @@ export function ClaudePanel() {
         setMaxStepReached(TOTAL_STEPS - 1);
       }
     } catch (e) {
-      toast.error(t("ui.47744b9386c3", { v0: e }));
+      toast.error(`读取配置失败: ${e}`);
     } finally {
       setLoading(false);
     }
   };
 
-  useConfigReload("claude", load);
   useEffect(() => {
     void load();
   }, []);
@@ -112,7 +108,7 @@ export function ClaudePanel() {
 
   const goToStep = (step: number) => {
     if (step > 1 && !apiKey.trim()) {
-      toast.warning(t("ui.3612b74ebf60"));
+      toast.warning("请先在第 2 步输入 Auth Token / API Key");
       setDirection(1 > currentStep ? 1 : -1);
       setCurrentStep(1);
       setShowSummary(false);
@@ -120,7 +116,7 @@ export function ClaudePanel() {
       return;
     }
     if (step > 2 && !model.trim()) {
-      toast.warning(t("ui.b9fb83a45081"));
+      toast.warning("请先在第 3 步选择或输入测试模型");
       setDirection(2 > currentStep ? 1 : -1);
       setCurrentStep(2);
       setShowSummary(false);
@@ -138,11 +134,11 @@ export function ClaudePanel() {
 
   const handleNext = () => {
     if (currentStep === 1 && !apiKey.trim()) {
-      toast.warning(t("ui.d3dd455da5f0"));
+      toast.warning("请输入 Auth Token / API Key");
       return;
     }
     if (currentStep === 2 && !model.trim()) {
-      toast.warning(t("ui.362d5a86e453"));
+      toast.warning("请选择或输入测试模型");
       return;
     }
     if (currentStep < TOTAL_STEPS - 1) {
@@ -158,15 +154,15 @@ export function ClaudePanel() {
 
   const handleSave = () => {
     if (!apiKey.trim()) {
-      toast.warning(t("ui.99a3ab7c4480"));
+      toast.warning("请输入 API Key");
       return;
     }
     if (!model.trim()) {
-      toast.warning(t("ui.362d5a86e453"));
+      toast.warning("请选择或输入测试模型");
       return;
     }
-    if (!showSummary && (currentStep !== TOTAL_STEPS - 1 || !configConfirmed)) {
-      toast.warning(t("ui.97ddd03fc188"));
+    if (currentStep !== TOTAL_STEPS - 1 || !configConfirmed) {
+      toast.warning("请先勾选确认配置无误");
       if (currentStep !== TOTAL_STEPS - 1) {
         goToStep(TOTAL_STEPS - 1);
       }
@@ -185,47 +181,47 @@ export function ClaudePanel() {
     apiKey.length > 8
       ? `${apiKey.slice(0, 4)}...${apiKey.slice(-4)}`
       : apiKey
-        ? t("ui.c6f6a42e6f8d")
+        ? "已填写"
         : undefined;
 
   const STEPS: StepDef[] = [
-    { label: t("ui.454da0d646d3"), summary: urlSummary },
+    { label: "接入节点", summary: urlSummary },
     { label: "API Key", summary: keySummary },
-    { label: t("ui.4e769dd289db"), summary: model || undefined },
-    {
-      label: t("ui.6d9a386c6586"),
-      summary: configConfirmed ? t("ui.d9fea67ad2be") : undefined,
-    },
+    { label: "选择模型", summary: model || undefined },
+    { label: "确认配置", summary: configConfirmed ? "已确认" : undefined },
   ];
 
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center flex-1 h-full min-h-[300px] gap-3">
-        <Loader2 className="animate-spin text-purple-500" size={36} />
+        <Loader2 className="animate-spin text-black dark:text-white" size={36} />
         <span className="text-xs text-slate-500 dark:text-gray-400 animate-pulse">
-          {t("ui.b3e185d590d4")}
+          正在读取 Claude Code 本地配置文件...
         </span>
       </div>
     );
   }
 
   return (
-    <div className="tool-config-panel w-full flex flex-col gap-6 pb-4">
+    <div className="w-full min-h-full flex flex-col justify-between gap-5 pb-2">
       {/* ── 顶部面板标题栏 ── */}
-      <div className="tool-panel-header flex flex-col gap-4 pb-5 border-b border-slate-200/80 dark:border-white/10 flex-shrink-0">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-200/80 dark:border-white/10 flex-shrink-0">
         <div className="flex items-center gap-3">
-          <ToolHeadingIcon id="claude_code" />
+          <div className="w-10 h-10 rounded-xl bg-neutral-100 text-black border border-neutral-200 dark:bg-white/10 dark:text-white dark:border-white/20 flex items-center justify-center flex-shrink-0 shadow-xs">
+            <ClaudeIcon size={22} />
+          </div>
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-base font-bold text-slate-900 dark:text-white">
-                {t("ui.1df7f8b0a253")}
+                Claude Code 终端配置
               </h1>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 border border-purple-200 dark:bg-purple-500/10 dark:text-purple-300 dark:border-purple-500/30">
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-800 border border-neutral-200 dark:bg-white/10 dark:text-white dark:border-white/20">
                 Anthropic Protocol
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-              {t("ui.8411b57d347c")}
+              为 Claude Code 终端命令行工具配置反向代理网关、Auth Token
+              与默认模型
             </p>
           </div>
         </div>
@@ -235,23 +231,22 @@ export function ClaudePanel() {
             <button
               type="button"
               onClick={() => goToStep(0)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-700 dark:bg-purple-500/10 dark:hover:bg-purple-500/20 dark:border-purple-500/30 dark:text-purple-300 shadow-2xs cursor-pointer"
-              title={t("ui.e88600ebcc8d")}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors bg-neutral-100 hover:bg-neutral-200 border-neutral-200 text-black dark:bg-white/10 dark:hover:bg-white/20 dark:border-white/20 dark:text-white shadow-2xs cursor-pointer"
+              title="切换到分步配置向导引导模式"
             >
               <Sparkles size={12} />
-              <span>{t("ui.a5f46fb54bb8")}</span>
+              <span>分步向导</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => void load()}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors bg-white hover:bg-slate-50 border-slate-200 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:border-white/10 dark:text-gray-300 shadow-2xs cursor-pointer"
-            title={t("ui.0d9e9ec60c06")}
+            title="重新载入本地配置"
           >
             <RefreshCw size={12} />
-            <span>{t("common.reload")}</span>
+            <span>重新载入</span>
           </button>
-          {showSummary && <WorkspaceActions agent="claude" />}
           <ConfigPathBar
             path={configPath}
             shortPath="~/.claude/settings.json"
@@ -275,31 +270,32 @@ export function ClaudePanel() {
       )}
 
       {/* ── 主内容工作区 ── */}
-      <div className="tool-panel-content w-full flex flex-col gap-4">
+      <div className="w-full flex-1 flex flex-col gap-4">
         {showSummary ? (
           /* ── 摘要视图（已有配置时默认呈现） ── */
           <div className="w-full flex flex-col gap-4">
             <SpotlightCard
-              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#161324]/60 shadow-sm"
-              spotlightColor="rgba(168, 85, 247, 0.12)"
+              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+              spotlightColor="rgba(255, 255, 255, 0.08)"
             >
               <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100 dark:border-white/5">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 size={18} className="text-emerald-500" />
                   <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                    {t("ui.2f8f89f2092a")}
+                    当前配置概览
                   </span>
                 </div>
-                <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-500/20">
-                  {t("ui.f2afde8960a6")}
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-neutral-800 dark:text-neutral-200 bg-neutral-100 dark:bg-neutral-900 px-2.5 py-0.5 rounded-full border border-neutral-200 dark:border-neutral-800">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  已就绪
                 </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5">
                   <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-                    <Server size={13} className="text-purple-500" />
-                    <span>{t("ui.e83d1c572f65")}</span>
+                    <Server size={13} className="text-black dark:text-white" />
+                    <span>服务网关节点</span>
                   </div>
                   <div
                     className="text-xs font-mono font-medium text-slate-800 dark:text-gray-200 truncate"
@@ -311,31 +307,31 @@ export function ClaudePanel() {
 
                 <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5 min-w-0">
                   <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-                    <KeyRound size={13} className="text-purple-500 shrink-0" />
+                    <KeyRound size={13} className="text-black dark:text-white shrink-0" />
                     <span>Auth Token / Key</span>
                   </div>
                   {apiKeyGroup ? (
                     <div className="mb-1 min-w-0">
                       <span
-                        className="inline-block max-w-full px-1.5 py-0.5 rounded-md border text-[10px] font-medium leading-snug break-words bg-purple-50 text-purple-600 border-purple-200/80 dark:bg-purple-500/15 dark:text-purple-300 dark:border-purple-500/25"
-                        title={t("ui.383f5c817104", { v0: apiKeyGroup })}
+                        className="inline-block max-w-full px-1.5 py-0.5 rounded-md border text-[10px] font-medium leading-snug break-words bg-neutral-100 text-black border-neutral-200/80 dark:bg-white/10 dark:text-white dark:border-white/20"
+                        title={`所属分组：${apiKeyGroup}`}
                       >
                         {apiKeyGroup}
                       </span>
                     </div>
                   ) : null}
                   <div className="text-xs font-mono font-medium text-slate-800 dark:text-gray-200 truncate">
-                    {keySummary || t("ui.63595e95b708")}
+                    {keySummary || "未配置"}
                   </div>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5">
                   <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-                    <Cpu size={13} className="text-purple-500" />
-                    <span>{t("ui.d32ee83a42bf")}</span>
+                    <Cpu size={13} className="text-black dark:text-white" />
+                    <span>当前测试模型</span>
                   </div>
-                  <div className="text-xs font-mono font-medium text-purple-600 dark:text-purple-400 truncate">
-                    {model || t("ui.63595e95b708")}
+                  <div className="text-xs font-mono font-medium text-black dark:text-white truncate">
+                    {model || "未配置"}
                   </div>
                 </div>
               </div>
@@ -344,12 +340,22 @@ export function ClaudePanel() {
                 <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/70 border border-slate-200/80 dark:bg-white/[0.03] dark:border-white/5 text-xs text-slate-500 dark:text-gray-400">
                   <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 flex-shrink-0" />
                   <span className="leading-relaxed">
-                    {t("ui.b19daeaaacf2")}
+                    Claude Code 启动时将自动读取此 settings.json 载入认证密钥与
+                    API 路由。如需调整参数可点击下方「重新配置」。
                   </span>
                 </div>
               </div>
             </SpotlightCard>
 
+            {/* 实时通道分组健康监控面板（概览模式直接呈现） */}
+            <ChannelGroupMonitor
+              toolName="Claude Code"
+              toolId="claude"
+              accentColor="purple"
+              hasConfiguredKey={Boolean(apiKey?.trim())}
+              configuredKey={apiKey}
+              currentGroupName={apiKeyGroup}
+            />
           </div>
         ) : (
           /* ── 步骤化引导视图 ── */
@@ -365,43 +371,43 @@ export function ClaudePanel() {
             >
               {currentStep === 0 && (
                 <SpotlightCard
-                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#161324]/60 shadow-sm"
-                  spotlightColor="rgba(168, 85, 247, 0.12)"
+                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+                  spotlightColor="rgba(255, 255, 255, 0.08)"
                 >
                   <div className="flex items-center justify-between mb-3 flex-shrink-0">
                     <Label className="text-xs font-semibold text-slate-800 dark:text-gray-200 flex items-center gap-2">
-                      <Server size={14} className="text-purple-500" />
-                      {t("ui.7f63cd1d81db")}
+                      <Server size={14} className="text-black dark:text-white" />
+                      API 服务网关节点
                     </Label>
                     <span className="text-[11px] text-slate-400 dark:text-gray-500">
-                      {t("message.258702ee60a5", { v0: TOTAL_STEPS })}
+                      第 1 步 / 共 {TOTAL_STEPS} 步
                     </span>
                   </div>
                   <NodeCardSelector
                     value={url}
                     onChange={setUrl}
-                    accentColor="purple"
                   />
                   <p className="mt-3 text-[11px] text-slate-500 dark:text-gray-400">
-                    {t("ui.0de0540af81b")}
+                    请选择目标 API 反代路由节点，将自动适配 Claude Code
+                    命令行工具端点。
                   </p>
                 </SpotlightCard>
               )}
 
               {currentStep === 1 && (
                 <SpotlightCard
-                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#161324]/60 shadow-sm"
-                  spotlightColor="rgba(168, 85, 247, 0.12)"
+                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+                  spotlightColor="rgba(255, 255, 255, 0.08)"
                 >
                   <ApiKeyInput
                     title="Anthropic Auth Token / API Key"
                     badgeText="settings.json"
                     value={apiKey}
+                    destinationUrl={url}
                     onChange={setApiKey}
-                    placeholder={t("ui.9e2ff2fa2978")}
+                    placeholder="sk-ant-... (填入 Nez Api 密钥)"
                     storageLocation="~/.claude/settings.json"
                     configKey="env.ANTHROPIC_AUTH_TOKEN"
-                    accentColor="purple"
                     toolName="Claude Code"
                     toolId="claude"
                     onBoundTokenChange={onBoundTokenChange}
@@ -411,38 +417,39 @@ export function ClaudePanel() {
 
               {currentStep === 2 && (
                 <SpotlightCard
-                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#161324]/60 shadow-sm"
-                  spotlightColor="rgba(168, 85, 247, 0.12)"
+                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+                  spotlightColor="rgba(255, 255, 255, 0.08)"
                 >
                   <ModelInput
                     value={model}
                     onChange={setModel}
                     models={models}
-                    placeholder={t("ui.1b66d7728895")}
+                    placeholder="选择或输入测试模型名称 (如 claude-sonnet-5-5)"
                     id="claude-models"
                     onRefresh={() => void refreshModels()}
                     refreshing={refreshingModels}
-                    accentColor="purple"
                   />
 
-                  <div className="mt-4 p-3 rounded-xl bg-purple-50/60 dark:bg-purple-500/10 border border-purple-200/60 dark:border-purple-500/20 text-xs text-purple-700 dark:text-purple-300 flex items-start gap-2">
+                  <div className="mt-4 p-3 rounded-xl bg-neutral-100/60 dark:bg-white/5 border border-neutral-200/60 dark:border-white/10 text-xs text-neutral-800 dark:text-neutral-300 flex items-start gap-2">
                     <Sparkles size={14} className="flex-shrink-0 mt-0.5" />
-                    <span>{t("ui.c1e4e1904569")}</span>
+                    <span>
+                      选定的模型将配置为 Claude Code CLI 默认调用的 Anthropic
+                      协议模型，确认后才会写入配置。
+                    </span>
                   </div>
                 </SpotlightCard>
               )}
 
               {currentStep === 3 && (
                 <ConfigConfirmStep
-                  accentColor="purple"
-                  spotlightColor="rgba(168, 85, 247, 0.12)"
+                  spotlightColor="rgba(255, 255, 255, 0.08)"
                   totalSteps={TOTAL_STEPS}
                   confirmed={configConfirmed}
                   onConfirmedChange={setConfigConfirmed}
                   onEditStep={goToStep}
                   items={[
                     {
-                      label: t("ui.454da0d646d3"),
+                      label: "接入节点",
                       value: urlSummary || url,
                       detail: url,
                       icon: <Server size={14} />,
@@ -450,14 +457,14 @@ export function ClaudePanel() {
                     },
                     {
                       label: "API Key",
-                      value: keySummary || t("ui.63595e95b708"),
+                      value: keySummary || "未配置",
                       badge: apiKeyGroup || undefined,
                       icon: <KeyRound size={14} />,
                       stepIndex: 1,
                     },
                     {
-                      label: t("ui.4e769dd289db"),
-                      value: model || t("ui.63595e95b708"),
+                      label: "选择模型",
+                      value: model || "未配置",
                       icon: <Cpu size={14} />,
                       stepIndex: 2,
                     },
@@ -469,41 +476,26 @@ export function ClaudePanel() {
         )}
       </div>
 
-      {/* ── 底部操作栏 ── */}
-      <div className="sticky bottom-4 z-20 mt-auto py-2.5 px-4 rounded-2xl bg-white dark:bg-[#0c0e18] border border-white/60 dark:border-white/10 shadow-sm dark:shadow-sm flex-shrink-0 transition-all">
+      {/* ── 底部操作栏 (苹果风毛玻璃悬浮 Dock 栏) ── */}
+      <div className="sticky bottom-0 z-20 mt-auto py-2.5 px-4 rounded-2xl bg-white/70 dark:bg-black/80 backdrop-blur-xl backdrop-saturate-150 border border-white/60 dark:border-white/10 shadow-[0_4px_24px_-2px_rgba(0,0,0,0.06),inset_0_1px_1px_0_rgba(255,255,255,0.7)] dark:shadow-[0_4px_24px_-2px_rgba(0,0,0,0.3),inset_0_1px_1px_0_rgba(255,255,255,0.08)] flex-shrink-0 transition-all">
         {showSummary ? (
-          <div className="workspace-summary-actions flex flex-wrap items-center justify-between gap-3">
-            {/* 左侧：辅助动作与状态指示 */}
-            <div className="flex min-w-0 flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={() => goToStep(0)}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white hover:bg-white text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs cursor-pointer"
-                title={t("ui.b0af77432854")}
-              >
-                <RefreshCw
-                  size={13}
-                  className="text-slate-500 dark:text-gray-400"
-                />
-                <span>{t("ui.0632c4ed79fa")}</span>
-              </button>
-              <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-gray-400 font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-purple-500" />
-                <span>{t("ui.fe05db5a9733")}</span>
-              </div>
-            </div>
-
-            {/* 右侧：主保存操作 */}
-            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={handleSave}
-                disabled={testModalOpen}
-                className="flex items-center justify-center gap-2 px-6 py-2.5 min-h-9 max-w-full min-w-[210px] rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-700 active:bg-purple-800 text-white transition-colors shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <Save size={14} />
-                <span>{t("ui.50ed28d81851")}</span>
-              </button>
+          <div className="flex items-center justify-between gap-4">
+            <button
+              type="button"
+              onClick={() => goToStep(0)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white/60 hover:bg-white/90 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs backdrop-blur-xs cursor-pointer"
+              title="重新启动分步配置向导"
+            >
+              <RefreshCw
+                size={13}
+                className="text-slate-500 dark:text-gray-400"
+              />
+              <span>重新配置向导</span>
+            </button>
+            {/* 配置已生效：概览只读，修改请走配置向导 */}
+            <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-gray-400 font-medium">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              <span>Claude Code 配置已生效 (settings.json)</span>
             </div>
           </div>
         ) : (
@@ -514,17 +506,14 @@ export function ClaudePanel() {
                 <button
                   type="button"
                   onClick={handlePrev}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white hover:bg-white text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs cursor-pointer"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white/60 hover:bg-white/90 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs backdrop-blur-xs cursor-pointer"
                 >
                   <ChevronLeft size={14} />
-                  <span>{t("common.previous")}</span>
+                  <span>上一步</span>
                 </button>
               ) : null}
               <span className="text-[11px] text-slate-500 dark:text-gray-400 font-medium px-2">
-                {t("message.2b2fce0f7192", {
-                  v0: currentStep + 1,
-                  v1: TOTAL_STEPS,
-                })}
+                步骤 {currentStep + 1} / {TOTAL_STEPS}
               </span>
             </div>
 
@@ -533,10 +522,11 @@ export function ClaudePanel() {
               {configExists && (
                 <button
                   type="button"
-                  onClick={() => setShowSummary(true)}
+                  onClick={() => void load()}
                   className="text-xs text-slate-500 hover:text-slate-800 dark:text-gray-400 dark:hover:text-gray-200 px-3 py-2 rounded-lg transition-colors cursor-pointer"
+                  title="放弃未保存的修改并返回概览"
                 >
-                  {t("ui.13e491d46e85")}
+                  返回概览
                 </button>
               )}
 
@@ -544,25 +534,25 @@ export function ClaudePanel() {
                 <button
                   type="button"
                   onClick={handleNext}
-                  className="flex items-center gap-1.5 px-6 py-2 rounded-xl text-xs font-medium bg-purple-600 hover:bg-purple-700 active:bg-purple-800 text-white transition-colors shadow-xs cursor-pointer"
+                  className="flex items-center gap-1.5 px-6 py-2 rounded-xl text-xs font-medium bg-black hover:bg-neutral-800 text-white dark:bg-white dark:hover:bg-neutral-200 dark:text-black transition-colors shadow-xs cursor-pointer"
                 >
-                  <span>{t("common.next")}</span>
+                  <span>下一步</span>
                   <ChevronRight size={14} />
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={handleSave}
-                  disabled={testModalOpen}
+                  disabled={testModalOpen || !configConfirmed}
                   className={cn(
-                    "flex items-center justify-center gap-1.5 px-6 py-2 min-w-[210px] rounded-xl text-xs font-semibold text-white transition-colors shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                    "flex items-center justify-center gap-1.5 px-6 py-2 min-w-[210px] rounded-xl text-xs font-semibold transition-colors shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                     configConfirmed
-                      ? "bg-purple-600 hover:bg-purple-700 active:bg-purple-800"
-                      : "bg-purple-600/80 hover:bg-purple-600",
+                      ? "bg-black hover:bg-neutral-800 text-white dark:bg-white dark:hover:bg-neutral-200 dark:text-black"
+                      : "bg-neutral-800 hover:bg-neutral-700 text-white dark:bg-neutral-200 dark:hover:bg-neutral-100 dark:text-black",
                   )}
                 >
                   <Save size={14} />
-                  <span>{t("ui.6f637eecb6f8")}</span>
+                  <span>确认并保存 Claude Code 配置</span>
                 </button>
               )}
             </div>

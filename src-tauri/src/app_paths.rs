@@ -6,12 +6,15 @@ use sysinfo::System;
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct AppPathsConfig {
     pub claude_cli_path: Option<String>,
-    pub codex_cli_path: Option<String>,
     pub chatgpt_client_path: Option<String>,
     #[serde(default)]
     pub workbuddy_client_path: Option<String>,
     #[serde(default)]
     pub accio_client_path: Option<String>,
+    #[serde(default)]
+    pub cursor_client_path: Option<String>,
+    #[serde(default)]
+    pub dsh_client_path: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -27,7 +30,7 @@ pub struct DetectedPathInfo {
 pub fn get_app_paths_file() -> Result<PathBuf, AppError> {
     let home = dirs::home_dir()
         .ok_or_else(|| AppError::ConfigNotFound("无法获取用户主目录".to_string()))?;
-    Ok(home.join(".ai-helper").join("app_paths.json"))
+    Ok(home.join(".nez-api-helper").join("app_paths.json"))
 }
 
 pub fn load_app_paths() -> AppPathsConfig {
@@ -124,16 +127,98 @@ fn find_cli_in_macos(cmd_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// macOS: the `.app` bundle whose *main* executable directory holds `exe`
+/// (`X.app/Contents/MacOS/<binary>`). Helper apps live under
+/// `X.app/Contents/Frameworks/<Y Helper>.app/...` and resolve to their own
+/// bundle, so they never count as the main app.
+///
+/// The bundle name identifies the app; the binary name does not. Electron
+/// apps may keep the stock name: WorkBuddy's main binary is
+/// `WorkBuddy.app/Contents/MacOS/Electron`.
+fn mac_main_bundle_of(exe: &Path) -> Option<PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name()? != "MacOS" {
+        return None;
+    }
+    let contents = macos_dir.parent()?;
+    if contents.file_name()? != "Contents" {
+        return None;
+    }
+    let bundle = contents.parent()?;
+    (bundle.extension()? == "app").then(|| bundle.to_path_buf())
+}
+
+/// Whether `exe` is the main executable of a macOS bundle named one of
+/// `names` (lowercase, without `.app`).
+fn in_mac_bundle_named(exe: Option<&Path>, names: &[&str]) -> bool {
+    exe.and_then(mac_main_bundle_of)
+        .and_then(|bundle| {
+            bundle
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().to_lowercase())
+        })
+        .is_some_and(|stem| names.contains(&stem.as_str()))
+}
+
+/// Whether the bundle's identifier contains one of `markers` (lowercase).
+/// Only a readable XML `Info.plist` can rule a bundle out; a missing or
+/// binary plist is accepted so detection never gets stricter than the name.
+fn mac_bundle_id_matches(bundle: &Path, markers: &[&str]) -> bool {
+    let Ok(text) = std::fs::read_to_string(bundle.join("Contents/Info.plist")) else {
+        return true;
+    };
+    let Some(after) = text.split("<key>CFBundleIdentifier</key>").nth(1) else {
+        return true;
+    };
+    let Some(id) = after
+        .split("<string>")
+        .nth(1)
+        .and_then(|rest| rest.split("</string>").next())
+    else {
+        return true;
+    };
+    let id = id.trim().to_lowercase();
+    markers.iter().any(|marker| id.contains(marker))
+}
+
+/// Like [`in_mac_bundle_named`], and the bundle identifier must also look like
+/// the vendor's, so an unrelated app that happens to be called
+/// `WorkBuddy.app` is never treated (and restarted) as the real one.
+fn in_mac_bundle_identified(exe: Option<&Path>, names: &[&str], id_markers: &[&str]) -> bool {
+    in_mac_bundle_named(exe, names)
+        && exe
+            .and_then(mac_main_bundle_of)
+            .is_some_and(|bundle| mac_bundle_id_matches(&bundle, id_markers))
+}
+
+/// macOS: the path to report for a detected app. A binary inside a bundle is
+/// reported as the bundle itself, which is what `open` expects; opening the
+/// inner binary would start it in a Terminal window instead.
+#[cfg(target_os = "macos")]
+fn mac_launch_path(exe: PathBuf) -> PathBuf {
+    mac_main_bundle_of(&exe).unwrap_or(exe)
+}
+
+/// macOS: first existing bundle among `names` in /Applications or
+/// ~/Applications, where the terminal installer and many users put apps.
+#[cfg(target_os = "macos")]
+fn find_mac_bundle(names: &[&str]) -> Option<PathBuf> {
+    let mut roots = vec![PathBuf::from("/Applications")];
+    if let Some(home) = dirs::home_dir() {
+        roots.push(home.join("Applications"));
+    }
+    roots
+        .iter()
+        .flat_map(|root| names.iter().map(move |name| root.join(name)))
+        .find(|bundle| bundle.is_dir())
+}
+
 fn matches_process(
     target: &str,
     name_lower: &str,
     cmd_line: &str,
     exe_path: Option<&Path>,
 ) -> bool {
-    let exe_str = exe_path
-        .map(|p| p.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-
     match target {
         "chatgpt" => {
             (name_lower == "chatgpt.exe"
@@ -146,43 +231,6 @@ fn matches_process(
                 || name_lower == "claude"
                 || (name_lower == "node.exe" && cmd_line.contains("claude"))
         }
-        "codex" => {
-            // 排除 ChatGPT Store 客户端内置的辅助服务 (如 codex-windows-sandbox-service)
-            if exe_str.contains("windowsapps")
-                || name_lower.contains("sandbox")
-                || name_lower.contains("command-runner")
-                || name_lower.contains("service")
-            {
-                return false;
-            }
-            name_lower == "codex.exe"
-                || name_lower == "codex"
-                || (name_lower == "node.exe" && cmd_line.contains("codex"))
-        }
-        "gemini_cli" => name_lower == "gemini"
-            || name_lower == "gemini.exe"
-            || (name_lower == "node.exe" && cmd_line.contains("@google/gemini-cli")),
-        "opencode" => name_lower == "opencode"
-            || name_lower == "opencode.exe"
-            || (name_lower == "node.exe" && cmd_line.contains("opencode")),
-        "openclaw" => name_lower == "openclaw"
-            || name_lower == "openclaw.exe"
-            || (name_lower == "node.exe" && cmd_line.contains("openclaw")),
-        "pi" => name_lower == "pi"
-            || name_lower == "pi.exe"
-            || (name_lower == "node.exe" && cmd_line.contains("@mariozechner/pi-coding-agent")),
-        "kimi_code" => name_lower == "kimi"
-            || name_lower == "kimi.exe"
-            || (name_lower == "python.exe" && cmd_line.contains("kimi")),
-        "codebuddy" => name_lower == "codebuddy"
-            || name_lower == "codebuddy.exe"
-            || (name_lower == "node.exe" && cmd_line.contains("codebuddy")),
-        "zcode" => name_lower == "zcode"
-            || name_lower == "zcode.exe"
-            || (name_lower == "node.exe" && cmd_line.contains("zcode")),
-        "deepseek_harness" => name_lower == "dsh"
-            || name_lower == "dsh.exe"
-            || (name_lower == "node.exe" && cmd_line.contains("deepseek-harness")),
         "workbuddy" => {
             if name_lower.contains("supervisor")
                 || name_lower.contains("sharetarget")
@@ -197,6 +245,7 @@ fn matches_process(
                 || name_lower == "workbuddy"
                 || cmd_line.contains("workbuddyai.exe")
                 || cmd_line.contains("workbuddy.exe")
+                || in_mac_bundle_identified(exe_path, &["workbuddy", "workbuddyai"], &["workbuddy"])
         }
         "acciowork" => {
             if name_lower.contains("crashpad")
@@ -211,6 +260,28 @@ fn matches_process(
                 || name_lower == "accio work"
                 || cmd_line.contains("accio.exe")
                 || cmd_line.contains("accio work.exe")
+                || in_mac_bundle_identified(exe_path, &["accio", "accio work"], &["accio"])
+        }
+        "cursor" => {
+            if name_lower.contains("crashpad")
+                || name_lower.contains("uninstall")
+                || name_lower.contains("helper")
+            {
+                return false;
+            }
+            name_lower == "cursor.exe" || name_lower == "cursor" || cmd_line.contains("cursor.exe")
+        }
+        "dsh" => {
+            // 只匹配桌面版主程序及其 Electron 子进程，不匹配 dsh.cmd 拉起的 node CLI
+            if name_lower.contains("crashpad")
+                || name_lower.contains("uninstall")
+                || name_lower.contains("helper")
+            {
+                return false;
+            }
+            name_lower == "deepseek harness.exe"
+                || name_lower == "deepseek harness"
+                || cmd_line.contains("deepseek harness.exe")
         }
         _ => false,
     }
@@ -261,6 +332,25 @@ pub fn is_target_running(target: &str) -> bool {
 
 /// 收集目标运行时的 PID
 pub fn get_target_pids(target: &str) -> Vec<u32> {
+    get_target_processes(target)
+        .into_iter()
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// `(pid, parent pid)` of every running process.
+pub fn all_process_parents() -> Vec<(u32, Option<u32>)> {
+    let mut system = System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All);
+    system
+        .processes()
+        .iter()
+        .map(|(pid, proc)| (pid.as_u32(), proc.parent().map(|parent| parent.as_u32())))
+        .collect()
+}
+
+/// `(pid, parent pid)` of every process matching `target`.
+pub fn get_target_processes(target: &str) -> Vec<(u32, Option<u32>)> {
     let mut system = System::new();
     system.refresh_processes(sysinfo::ProcessesToUpdate::All);
     let mut pids = Vec::new();
@@ -275,7 +365,7 @@ pub fn get_target_pids(target: &str) -> Vec<u32> {
             .join(" ");
 
         if matches_process(target, &name_lower, &cmd_line, proc.exe()) {
-            pids.push(pid.as_u32());
+            pids.push((pid.as_u32(), proc.parent().map(|parent| parent.as_u32())));
         }
     }
     pids
@@ -359,82 +449,94 @@ pub fn detect_claude_cli_path() -> DetectedPathInfo {
     detect_claude_cli_path_internal(is_running, running_exe)
 }
 
-/// 探测 Codex CLI 路径 (内部复用进程扫描结果)
-pub fn detect_codex_cli_path_internal(
-    is_running: bool,
-    running_exe: Option<PathBuf>,
-) -> DetectedPathInfo {
-    // 1. 尝试从运行中进程获取
-    if let Some(path) = running_exe {
-        return DetectedPathInfo {
-            app_type: "codex".to_string(),
-            path: path.to_string_lossy().to_string(),
-            exists: true,
-            source: "running_process".to_string(),
-            is_running,
-            extra_info: Some("探测自当前运行中的进程".to_string()),
-        };
-    }
+/// 探测 Microsoft Store 中的 ChatGPT (OpenAI.Codex) 客户端 (通过当前用户注册表无权限阻断快速定位)
+#[cfg(target_os = "windows")]
+fn find_chatgpt_in_store_registry() -> Option<(String, PathBuf)> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
-    // 2. 检查全局 npm 目录 (Windows 优先 %APPDATA%\npm\codex.cmd)
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            let npm_codex = PathBuf::from(&appdata).join("npm").join("codex.cmd");
-            if npm_codex.exists() {
-                return DetectedPathInfo {
-                    app_type: "codex".to_string(),
-                    path: npm_codex.to_string_lossy().to_string(),
-                    exists: true,
-                    source: "npm_global".to_string(),
-                    is_running,
-                    extra_info: Some("探测自全局 npm 目录 (%APPDATA%\\npm)".to_string()),
-                };
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let packages_path = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+    let packages_key = hkcu.open_subkey(packages_path).ok()?;
+
+    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+
+    for key_name in packages_key.enum_keys().flatten() {
+        if key_name.starts_with("OpenAI.Codex_") {
+            if let Ok(pkg_key) = packages_key.open_subkey(&key_name) {
+                if let Ok(root_folder) = pkg_key.get_value::<String, _>("PackageRootFolder") {
+                    let exe_path = PathBuf::from(&root_folder).join("app").join("ChatGPT.exe");
+                    if exe_path.exists() {
+                        candidates.push((key_name, exe_path));
+                    }
+                }
             }
         }
     }
 
-    // 2.1 检查 macOS 常见安装目录与 Node 运行环境
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(path) = find_cli_in_macos("codex") {
-            return DetectedPathInfo {
-                app_type: "codex".to_string(),
-                path: path.to_string_lossy().to_string(),
-                exists: true,
-                source: "standard_dir".to_string(),
-                is_running,
-                extra_info: Some(format!("探测自 macOS 系统环境 ({})", path.display())),
-            };
-        }
-    }
-
-    // 3. 检查 PATH 环境变量
-    if let Some(path) = find_in_path("codex") {
-        return DetectedPathInfo {
-            app_type: "codex".to_string(),
-            path: path.to_string_lossy().to_string(),
-            exists: true,
-            source: "path_env".to_string(),
-            is_running,
-            extra_info: Some("探测自系统 PATH 环境变量".to_string()),
-        };
-    }
-
-    DetectedPathInfo {
-        app_type: "codex".to_string(),
-        path: String::new(),
-        exists: false,
-        source: "not_found".to_string(),
-        is_running: false,
-        extra_info: None,
-    }
+    // 按版本号降序排序，确保在版本升级/更新残留时始终选用最新版本
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.into_iter().next()
 }
 
-/// 探测 Codex CLI 路径
-pub fn detect_codex_cli_path() -> DetectedPathInfo {
-    let (is_running, running_exe) = inspect_target_process("codex");
-    detect_codex_cli_path_internal(is_running, running_exe)
+/// 降级通过 PowerShell Get-AppxPackage 检索 ChatGPT 微软商店安装路径
+#[cfg(target_os = "windows")]
+fn find_chatgpt_via_powershell() -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-AppxPackage OpenAI.Codex).InstallLocation",
+        ])
+        .creation_flags(0x08000000)
+        .output()
+        .ok()?;
+
+    if output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !stdout.is_empty() {
+            let candidate_exe = PathBuf::from(stdout).join("app").join("ChatGPT.exe");
+            if candidate_exe.exists() {
+                return Some(candidate_exe);
+            }
+        }
+    }
+    None
+}
+
+/// macOS 下通过 Spotlight (mdfind) 依据官方 Bundle ID 探测非标准目录安装的 ChatGPT
+#[cfg(target_os = "macos")]
+fn find_chatgpt_via_mdfind() -> Option<PathBuf> {
+    find_app_via_mdfind("com.openai.chat")
+}
+
+/// macOS 下通过 Spotlight (mdfind) 依据 Bundle ID 查找装在非标准目录的应用。
+/// `bundle_id` 只接受代码里写死的常量。
+#[cfg(target_os = "macos")]
+fn find_app_via_mdfind(bundle_id: &str) -> Option<PathBuf> {
+    use std::process::Command;
+
+    let output = Command::new("mdfind")
+        .arg(format!("kMDItemCFBundleIdentifier == '{bundle_id}'"))
+        .output()
+        .ok()?;
+
+    if output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && trimmed.ends_with(".app") {
+                let p = PathBuf::from(trimmed);
+                if p.exists() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// 探测 ChatGPT 桌面客户端路径 (内部复用进程扫描结果)
@@ -463,40 +565,34 @@ pub fn detect_chatgpt_client_path_internal(
         };
     }
 
-    // 2. 检查 Microsoft Store (WindowsApps/OpenAI.Codex)
+    // 2. 检查 Windows 平台安装 (Microsoft Store / AppData / Program Files)
     #[cfg(target_os = "windows")]
     {
-        let windows_apps = Path::new("C:\\Program Files\\WindowsApps");
-        if windows_apps.exists() {
-            if let Ok(entries) = std::fs::read_dir(windows_apps) {
-                let mut store_candidates = Vec::new();
-                for entry in entries.flatten() {
-                    let folder_name = entry.file_name().to_string_lossy().to_string();
-                    if folder_name.starts_with("OpenAI.Codex_") {
-                        let candidate_exe = entry.path().join("app").join("ChatGPT.exe");
-                        if candidate_exe.exists() {
-                            store_candidates.push((folder_name, candidate_exe));
-                        }
-                    }
-                }
-
-                // 按版本号降序排序，确保在版本升级/更新残留时始终选用最新版本
-                store_candidates.sort_by(|a, b| b.0.cmp(&a.0));
-
-                if let Some((latest_folder, latest_exe)) = store_candidates.into_iter().next() {
-                    return DetectedPathInfo {
-                        app_type: "chatgpt".to_string(),
-                        path: latest_exe.to_string_lossy().to_string(),
-                        exists: true,
-                        source: "windows_apps".to_string(),
-                        is_running,
-                        extra_info: Some(format!("Microsoft Store 应用包 ({})", latest_folder)),
-                    };
-                }
-            }
+        // 2.1 优先通过当前用户注册表秒级定位微软商店版 (免受 WindowsApps 权限阻断)
+        if let Some((pkg_name, exe_path)) = find_chatgpt_in_store_registry() {
+            return DetectedPathInfo {
+                app_type: "chatgpt".to_string(),
+                path: exe_path.to_string_lossy().to_string(),
+                exists: true,
+                source: "windows_apps".to_string(),
+                is_running,
+                extra_info: Some(format!("Microsoft Store 应用包 ({})", pkg_name)),
+            };
         }
 
-        // 3. 检查常见 LocalAppData 安装路径
+        // 2.2 降级通过 PowerShell Get-AppxPackage 检索
+        if let Some(exe_path) = find_chatgpt_via_powershell() {
+            return DetectedPathInfo {
+                app_type: "chatgpt".to_string(),
+                path: exe_path.to_string_lossy().to_string(),
+                exists: true,
+                source: "windows_apps".to_string(),
+                is_running,
+                extra_info: Some("探测自 Microsoft Store 应用包 (PowerShell Appx)".to_string()),
+            };
+        }
+
+        // 2.3 检查标准 LocalAppData 安装路径
         if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
             let user_install = PathBuf::from(&local_appdata)
                 .join("Programs")
@@ -530,7 +626,7 @@ pub fn detect_chatgpt_client_path_internal(
             }
         }
 
-        // 4. 检查 Program Files
+        // 2.4 检查 Program Files
         if let Ok(prog_files) = std::env::var("ProgramFiles") {
             let pf_install = PathBuf::from(prog_files)
                 .join("ChatGPT")
@@ -567,6 +663,17 @@ pub fn detect_chatgpt_client_path_internal(
                     extra_info: Some("探测自 macOS /Applications 目录".to_string()),
                 };
             }
+        }
+
+        if let Some(app_path) = find_chatgpt_via_mdfind() {
+            return DetectedPathInfo {
+                app_type: "chatgpt".to_string(),
+                path: app_path.to_string_lossy().to_string(),
+                exists: true,
+                source: "spotlight_bundle_id".to_string(),
+                is_running,
+                extra_info: Some("通过系统 LaunchServices 定位到安装位置".to_string()),
+            };
         }
     }
 
@@ -731,6 +838,8 @@ pub fn detect_workbuddy_client_path_internal(
 ) -> DetectedPathInfo {
     // 1. 尝试从运行中进程获取真实可执行路径
     if let Some(path) = running_exe {
+        #[cfg(target_os = "macos")]
+        let path = mac_launch_path(path);
         let is_store = path.to_string_lossy().contains("WindowsApps");
         return DetectedPathInfo {
             app_type: "workbuddy".to_string(),
@@ -913,21 +1022,27 @@ pub fn detect_workbuddy_client_path_internal(
 
     #[cfg(target_os = "macos")]
     {
-        let mac_candidates = [
-            "/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy",
-            "/Applications/WorkBuddyAI.app/Contents/MacOS/WorkBuddyAI",
-        ];
-        for cand in mac_candidates {
-            if Path::new(cand).exists() {
-                return DetectedPathInfo {
-                    app_type: "workbuddy".to_string(),
-                    path: cand.to_string(),
-                    exists: true,
-                    source: "standard_dir".to_string(),
-                    is_running,
-                    extra_info: Some("macOS 应用目录 (/Applications)".to_string()),
-                };
-            }
+        // 按应用包（.app）查找，不假设包内主程序的文件名：
+        // WorkBuddy 的主程序叫 Electron，不叫 WorkBuddy。
+        if let Some(bundle) = find_mac_bundle(&["WorkBuddy.app", "WorkBuddyAI.app"]) {
+            return DetectedPathInfo {
+                app_type: "workbuddy".to_string(),
+                path: bundle.to_string_lossy().to_string(),
+                exists: true,
+                source: "standard_dir".to_string(),
+                is_running,
+                extra_info: Some("macOS 应用目录".to_string()),
+            };
+        }
+        if let Some(bundle) = find_app_via_mdfind("com.tencent.workbuddy.mac") {
+            return DetectedPathInfo {
+                app_type: "workbuddy".to_string(),
+                path: bundle.to_string_lossy().to_string(),
+                exists: true,
+                source: "spotlight".to_string(),
+                is_running,
+                extra_info: Some("通过 Spotlight 定位的应用".to_string()),
+            };
         }
     }
 
@@ -1040,6 +1155,9 @@ pub fn detect_accio_client_path_internal(
 ) -> DetectedPathInfo {
     // 1. 尝试从运行中进程获取真实可执行路径
     if let Some(path) = running_exe {
+        // 报告 .app 本身：直接打开里面的可执行文件会弹出一个终端窗口
+        #[cfg(target_os = "macos")]
+        let path = mac_launch_path(path);
         return DetectedPathInfo {
             app_type: "acciowork".to_string(),
             path: path.to_string_lossy().to_string(),
@@ -1180,21 +1298,16 @@ pub fn detect_accio_client_path_internal(
 
     #[cfg(target_os = "macos")]
     {
-        let mac_candidates = [
-            "/Applications/Accio.app/Contents/MacOS/Accio",
-            "/Applications/Accio Work.app/Contents/MacOS/Accio Work",
-        ];
-        for cand in mac_candidates {
-            if Path::new(cand).exists() {
-                return DetectedPathInfo {
-                    app_type: "acciowork".to_string(),
-                    path: cand.to_string(),
-                    exists: true,
-                    source: "standard_dir".to_string(),
-                    is_running,
-                    extra_info: Some("macOS 应用目录 (/Applications)".to_string()),
-                };
-            }
+        // 同样按应用包查找，不假设包内主程序的文件名
+        if let Some(bundle) = find_mac_bundle(&["Accio Work.app", "Accio.app"]) {
+            return DetectedPathInfo {
+                app_type: "acciowork".to_string(),
+                path: bundle.to_string_lossy().to_string(),
+                exists: true,
+                source: "standard_dir".to_string(),
+                is_running,
+                extra_info: Some("macOS 应用目录".to_string()),
+            };
         }
     }
 
@@ -1226,24 +1339,242 @@ pub fn detect_accio_client_path() -> DetectedPathInfo {
     detect_accio_client_path_internal(is_running, running_exe)
 }
 
+/// 探测 Cursor 客户端路径
+pub fn detect_cursor_client_path_internal(
+    is_running: bool,
+    running_exe: Option<PathBuf>,
+) -> DetectedPathInfo {
+    if let Some(path) = running_exe {
+        return DetectedPathInfo {
+            app_type: "cursor".to_string(),
+            path: path.to_string_lossy().to_string(),
+            exists: true,
+            source: "running_process".to_string(),
+            is_running,
+            extra_info: Some("探测自当前运行中进程".to_string()),
+        };
+    }
+
+    if let Some(root) = crate::cursor::patcher::find_cursor_root(None) {
+        #[cfg(target_os = "windows")]
+        let exe = if root.join("Cursor.exe").exists() {
+            root.join("Cursor.exe")
+        } else {
+            root.join("cursor.exe")
+        };
+        #[cfg(target_os = "macos")]
+        let exe = root.clone();
+        #[cfg(target_os = "linux")]
+        let exe = if root.join("cursor").exists() {
+            root.join("cursor")
+        } else {
+            root.clone()
+        };
+
+        if exe.exists() {
+            return DetectedPathInfo {
+                app_type: "cursor".to_string(),
+                path: exe.to_string_lossy().to_string(),
+                exists: true,
+                source: "standard_dir".to_string(),
+                is_running,
+                extra_info: Some("探测自 Cursor 标准安装目录".to_string()),
+            };
+        }
+    }
+
+    if let Some(path) = find_in_path("cursor").or_else(|| find_in_path("Cursor")) {
+        return DetectedPathInfo {
+            app_type: "cursor".to_string(),
+            path: path.to_string_lossy().to_string(),
+            exists: true,
+            source: "path_env".to_string(),
+            is_running,
+            extra_info: Some("探测自系统 PATH 环境变量".to_string()),
+        };
+    }
+
+    DetectedPathInfo {
+        app_type: "cursor".to_string(),
+        path: String::new(),
+        exists: false,
+        source: "not_found".to_string(),
+        is_running: false,
+        extra_info: None,
+    }
+}
+
+pub fn detect_cursor_client_path() -> DetectedPathInfo {
+    let (is_running, running_exe) = inspect_target_process("cursor");
+    detect_cursor_client_path_internal(is_running, running_exe)
+}
+
+#[cfg(target_os = "windows")]
+const DSH_EXE: &str = "DeepSeek Harness.exe";
+
+#[cfg(target_os = "windows")]
+fn find_dsh_in_registry() -> Option<String> {
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    for root_hkey in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let root = RegKey::predef(root_hkey);
+        for uninstall_prefix in &[
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+            "Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        ] {
+            let Ok(uninstall_key) = root.open_subkey(uninstall_prefix) else {
+                continue;
+            };
+            for subkey_name in uninstall_key.enum_keys().flatten() {
+                let Ok(item) = uninstall_key.open_subkey(&subkey_name) else {
+                    continue;
+                };
+                let display_name: String = item.get_value("DisplayName").unwrap_or_default();
+                if !display_name.trim().eq_ignore_ascii_case("DeepSeek Harness") {
+                    continue;
+                }
+                if let Ok(location) = item.get_value::<String, _>("InstallLocation") {
+                    let location = location.trim().trim_matches('"');
+                    if !location.is_empty() {
+                        let candidate = Path::new(location).join(DSH_EXE);
+                        if candidate.exists() {
+                            return Some(candidate.to_string_lossy().to_string());
+                        }
+                    }
+                }
+                if let Ok(icon) = item.get_value::<String, _>("DisplayIcon") {
+                    let icon = icon.split(',').next().unwrap_or_default();
+                    let icon = icon.trim().trim_matches('"');
+                    if icon.to_lowercase().ends_with(".exe") && Path::new(icon).exists() {
+                        return Some(icon.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 探测 DeepSeek Harness 桌面版路径
+pub fn detect_dsh_client_path_internal(
+    is_running: bool,
+    running_exe: Option<PathBuf>,
+) -> DetectedPathInfo {
+    let found = |path: String, source: &str, extra: &str| DetectedPathInfo {
+        app_type: "dsh".to_string(),
+        path,
+        exists: true,
+        source: source.to_string(),
+        is_running,
+        extra_info: Some(extra.to_string()),
+    };
+
+    if let Some(path) = running_exe {
+        return found(
+            path.to_string_lossy().to_string(),
+            "running_process",
+            "探测自当前运行中进程",
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(path) = find_dsh_in_registry() {
+            return found(path, "registry", "探测自 Windows 注册表安装记录");
+        }
+        if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
+            let candidate = PathBuf::from(local_appdata)
+                .join("Programs")
+                .join("DeepSeek Harness")
+                .join(DSH_EXE);
+            if candidate.exists() {
+                return found(
+                    candidate.to_string_lossy().to_string(),
+                    "standard_dir",
+                    "标准用户安装目录 (%LOCALAPPDATA%\\Programs)",
+                );
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let candidate = "/Applications/DeepSeek Harness.app";
+        if Path::new(candidate).exists() {
+            return found(
+                candidate.to_string(),
+                "standard_dir",
+                "macOS 应用目录 (/Applications)",
+            );
+        }
+    }
+
+    if let Some(saved) = load_app_paths()
+        .dsh_client_path
+        .filter(|path| !path.is_empty() && Path::new(path).exists())
+    {
+        return found(saved, "saved_path", "来自已保存的自定义路径");
+    }
+
+    DetectedPathInfo {
+        app_type: "dsh".to_string(),
+        path: String::new(),
+        exists: false,
+        source: "not_found".to_string(),
+        is_running,
+        extra_info: None,
+    }
+}
+
+pub fn detect_dsh_client_path() -> DetectedPathInfo {
+    let (is_running, running_exe) = inspect_target_process("dsh");
+    detect_dsh_client_path_internal(is_running, running_exe)
+}
+
 /// 单次扫描系统进程树，高效全量探测所有应用路径
 pub fn detect_all_app_paths() -> Vec<DetectedPathInfo> {
     let mut system = System::new();
     system.refresh_processes(sysinfo::ProcessesToUpdate::All);
 
     let (claude_run, claude_exe) = inspect_target_process_with_system("claude", &system);
-    let (codex_run, codex_exe) = inspect_target_process_with_system("codex", &system);
     let (chatgpt_run, chatgpt_exe) = inspect_target_process_with_system("chatgpt", &system);
     let (workbuddy_run, workbuddy_exe) = inspect_target_process_with_system("workbuddy", &system);
     let (accio_run, accio_exe) = inspect_target_process_with_system("acciowork", &system);
+    let (cursor_run, cursor_exe) = inspect_target_process_with_system("cursor", &system);
+    let (dsh_run, dsh_exe) = inspect_target_process_with_system("dsh", &system);
 
-    vec![
+    let results = vec![
         detect_claude_cli_path_internal(claude_run, claude_exe),
-        detect_codex_cli_path_internal(codex_run, codex_exe),
         detect_chatgpt_client_path_internal(chatgpt_run, chatgpt_exe),
         detect_workbuddy_client_path_internal(workbuddy_run, workbuddy_exe),
         detect_accio_client_path_internal(accio_run, accio_exe),
-    ]
+        detect_cursor_client_path_internal(cursor_run, cursor_exe),
+        detect_dsh_client_path_internal(dsh_run, dsh_exe),
+    ];
+
+    // 静默自愈：若保存的配置路径物理失效或尚未持久化，自动写回已探测到的最新有效路径
+    let mut config = load_app_paths();
+    let mut modified = false;
+
+    for info in &results {
+        if info.exists && !info.path.is_empty() && info.app_type == "chatgpt" {
+            let should_heal = config
+                .chatgpt_client_path
+                .as_deref()
+                .is_some_and(|old| !Path::new(old).exists());
+            if should_heal || config.chatgpt_client_path.is_none() {
+                config.chatgpt_client_path = Some(info.path.clone());
+                modified = true;
+            }
+        }
+    }
+
+    if modified {
+        let _ = save_app_paths(&config);
+    }
+
+    results
 }
 
 /// 弹出系统文件选择窗口
@@ -1264,11 +1595,6 @@ pub fn browse_path_dialog(app_type: &str) -> Result<Option<String>, String> {
             "*.cmd;*.exe;*.bat",
             "选择 Claude CLI 启动入口 (claude.cmd / claude.exe)",
         ),
-        "codex" => (
-            "命令与可执行文件 (*.cmd;*.exe;*.bat)",
-            "*.cmd;*.exe;*.bat",
-            "选择 Codex CLI 启动入口 (codex.cmd / codex.exe)",
-        ),
         "workbuddy" => (
             "可执行文件 (*.exe)",
             "*.exe",
@@ -1278,6 +1604,16 @@ pub fn browse_path_dialog(app_type: &str) -> Result<Option<String>, String> {
             "可执行文件 (*.exe)",
             "*.exe",
             "选择 Accio Work 客户端路径 (Accio.exe / Accio Work.exe)",
+        ),
+        "cursor" => (
+            "可执行文件 (*.exe)",
+            "*.exe",
+            "选择 Cursor 客户端可执行文件 (Cursor.exe)",
+        ),
+        "dsh" => (
+            "可执行文件 (*.exe)",
+            "*.exe",
+            "选择 DeepSeek Harness 客户端路径 (DeepSeek Harness.exe)",
         ),
         _ => return Err(format!("不支持的应用类型选择: {}", app_type)),
     };
@@ -1317,9 +1653,10 @@ pub fn browse_path_dialog(app_type: &str) -> Result<Option<String>, String> {
     let prompt = match app_type {
         "chatgpt" => "选择 ChatGPT 客户端应用 (ChatGPT.app)",
         "claude" => "选择 Claude CLI 执行文件",
-        "codex" => "选择 Codex CLI 执行文件",
         "workbuddy" => "选择 WorkBuddy 客户端应用",
         "acciowork" => "选择 Accio 客户端应用",
+        "cursor" => "选择 Cursor 客户端应用 (Cursor.app)",
+        "dsh" => "选择 DeepSeek Harness 客户端应用 (DeepSeek Harness.app)",
         _ => "选择应用文件",
     };
     let script = format!(
@@ -1349,34 +1686,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_cli_process_detection_matches_known_executable_names() {
-        for (target, name, command) in [
-            ("gemini_cli", "gemini.exe", ""),
-            ("opencode", "node.exe", "node opencode"),
-            ("openclaw", "openclaw", ""),
-            ("pi", "node.exe", "node @mariozechner/pi-coding-agent"),
-            ("kimi_code", "kimi.exe", ""),
-            ("codebuddy", "node.exe", "node codebuddy"),
-            ("zcode", "zcode.exe", ""),
-            ("deepseek_harness", "dsh", ""),
-        ] {
-            assert!(matches_process(target, name, command, None), "{target}");
-            assert!(!matches_process(target, "unrelated.exe", "", None), "{target}");
-        }
-    }
-
-    #[test]
     fn test_detect_claude_cli_path_does_not_panic() {
         let detected = detect_claude_cli_path();
         assert_eq!(detected.app_type, "claude");
         println!("Detected Claude: {:?}", detected);
-    }
-
-    #[test]
-    fn test_detect_codex_cli_path_does_not_panic() {
-        let detected = detect_codex_cli_path();
-        assert_eq!(detected.app_type, "codex");
-        println!("Detected Codex: {:?}", detected);
     }
 
     #[test]
@@ -1401,10 +1714,117 @@ mod tests {
     }
 
     #[test]
+    fn test_detect_cursor_client_path_does_not_panic() {
+        let detected = detect_cursor_client_path();
+        assert_eq!(detected.app_type, "cursor");
+        println!("Detected Cursor: {:?}", detected);
+    }
+
+    #[test]
+    fn test_detect_dsh_client_path_does_not_panic() {
+        let detected = detect_dsh_client_path();
+        assert_eq!(detected.app_type, "dsh");
+    }
+
+    #[test]
+    fn mac_bundle_with_a_foreign_identifier_is_not_the_app() {
+        let root = tempfile::tempdir().unwrap();
+        let plist = |id: &str| {
+            format!("<?xml version=\"1.0\"?><plist><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>")
+        };
+        let real = root.path().join("WorkBuddy.app");
+        let fake = root.path().join("Other/WorkBuddy.app");
+        for (bundle, id) in [
+            (&real, "com.tencent.workbuddy.mac"),
+            (&fake, "com.example.notes"),
+        ] {
+            std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+            std::fs::write(bundle.join("Contents/Info.plist"), plist(id)).unwrap();
+        }
+        let real_exe = real.join("Contents/MacOS/Electron");
+        let fake_exe = fake.join("Contents/MacOS/Electron");
+        assert!(matches_process(
+            "workbuddy",
+            "electron",
+            "",
+            Some(&real_exe)
+        ));
+        assert!(!matches_process(
+            "workbuddy",
+            "electron",
+            "",
+            Some(&fake_exe)
+        ));
+        // 读不到 Info.plist 时不比按名字匹配更严格
+        let bare = root
+            .path()
+            .join("Bare/WorkBuddy.app/Contents/MacOS/Electron");
+        assert!(matches_process("workbuddy", "electron", "", Some(&bare)));
+    }
+
+    #[test]
+    fn mac_bundle_identifies_the_app_whatever_its_binary_is_called() {
+        // WorkBuddy 5.11 on macOS: the main binary keeps Electron's stock name.
+        let main = Path::new("/Applications/WorkBuddy.app/Contents/MacOS/Electron");
+        assert_eq!(
+            mac_main_bundle_of(main),
+            Some(PathBuf::from("/Applications/WorkBuddy.app"))
+        );
+        assert!(matches_process("workbuddy", "electron", "", Some(main)));
+
+        // A helper resolves to its own bundle and is not the app.
+        let helper = Path::new(
+            "/Applications/WorkBuddy.app/Contents/Frameworks/WorkBuddy Helper (GPU).app/Contents/MacOS/WorkBuddy Helper (GPU)",
+        );
+        assert!(!matches_process(
+            "workbuddy",
+            "workbuddy helper (gpu)",
+            "",
+            Some(helper)
+        ));
+
+        // Some other Electron app must not be mistaken for WorkBuddy.
+        let other = Path::new("/Applications/Other.app/Contents/MacOS/Electron");
+        assert!(!matches_process("workbuddy", "electron", "", Some(other)));
+        assert!(!matches_process("workbuddy", "electron", "", None));
+
+        // Not inside a bundle's MacOS directory at all.
+        assert_eq!(
+            mac_main_bundle_of(Path::new("/usr/local/bin/electron")),
+            None
+        );
+
+        let accio = Path::new("/Applications/Accio Work.app/Contents/MacOS/Electron");
+        assert!(matches_process("acciowork", "electron", "", Some(accio)));
+    }
+
+    #[test]
+    fn dsh_process_matching_ignores_cli_and_helpers() {
+        let exe = Path::new("E:\\Developer Tool\\DeepSeek Harness\\DeepSeek Harness.exe");
+        assert!(matches_process(
+            "dsh",
+            "deepseek harness.exe",
+            "",
+            Some(exe)
+        ));
+        assert!(!matches_process(
+            "dsh",
+            "node.exe",
+            "node c:\\npm\\node_modules\\dsh\\bin\\dsh.js",
+            None
+        ));
+        assert!(!matches_process(
+            "dsh",
+            "uninstall deepseek harness.exe",
+            "",
+            None
+        ));
+    }
+
+    #[test]
     fn test_app_paths_config_serde() {
         let cfg = AppPathsConfig {
             claude_cli_path: Some("C:\\bin\\claude.cmd".to_string()),
-            codex_cli_path: Some("C:\\bin\\codex.cmd".to_string()),
             chatgpt_client_path: Some("C:\\Program Files\\ChatGPT\\ChatGPT.exe".to_string()),
             workbuddy_client_path: Some(
                 "E:\\Developer Tool\\Workbuddy\\WorkBuddyAI\\WorkBuddyAI.exe".to_string(),
@@ -1412,18 +1832,23 @@ mod tests {
             accio_client_path: Some(
                 "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Accio\\Accio.exe".to_string(),
             ),
+            cursor_client_path: Some("E:\\Developer Tool\\Cursor\\Cursor.exe".to_string()),
+            dsh_client_path: Some(
+                "E:\\Developer Tool\\DeepSeek Harness\\DeepSeek Harness.exe".to_string(),
+            ),
         };
 
         let json = serde_json::to_string(&cfg).expect("serialize");
         let deserialized: AppPathsConfig = serde_json::from_str(&json).expect("deserialize");
 
         assert_eq!(deserialized.claude_cli_path, cfg.claude_cli_path);
-        assert_eq!(deserialized.codex_cli_path, cfg.codex_cli_path);
         assert_eq!(deserialized.chatgpt_client_path, cfg.chatgpt_client_path);
         assert_eq!(
             deserialized.workbuddy_client_path,
             cfg.workbuddy_client_path
         );
         assert_eq!(deserialized.accio_client_path, cfg.accio_client_path);
+        assert_eq!(deserialized.cursor_client_path, cfg.cursor_client_path);
+        assert_eq!(deserialized.dsh_client_path, cfg.dsh_client_path);
     }
 }

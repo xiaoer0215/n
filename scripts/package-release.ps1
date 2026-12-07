@@ -10,6 +10,9 @@ if (-not $Tag) { $Tag = "v$($package.version)" }
 if ($Tag -cne "v$($package.version)" -or $tauri.version -cne $package.version) {
     throw 'Release tag, package.json and tauri.conf.json versions must match.'
 }
+if ($env:GITHUB_REF_TYPE -ceq 'tag' -and $env:GITHUB_REF_NAME -cne $Tag) {
+    throw 'GitHub trigger tag must match the release tag and configured version.'
+}
 
 $buildRoot = Join-Path $repoRoot 'src-tauri/target/release'
 $installer = Join-Path $buildRoot "bundle/nsis/$($tauri.productName)_$($package.version)_x64-setup.exe"
@@ -23,9 +26,8 @@ foreach ($required in @($installer, $binary)) {
 $assetRoot = Join-Path $repoRoot "release/$Tag"
 $standaloneRoot = Join-Path $assetRoot 'standalone'
 New-Item -ItemType Directory -Force -Path $standaloneRoot | Out-Null
-$slug = $tauri.productName -replace '[^A-Za-z0-9.-]+', '-'
-$installerName = "$slug-$Tag-Windows-x64-Setup.exe"
-$zipName = "$slug-$Tag-Windows-x64-Standalone.zip"
+$installerName = "Nez-Api-$Tag-Windows-x64-Setup.exe"
+$zipName = "Nez-Api-$Tag-Windows-x64-Standalone.zip"
 Copy-Item -LiteralPath $installer -Destination (Join-Path $assetRoot $installerName)
 Copy-Item -LiteralPath $binary -Destination (Join-Path $standaloneRoot 'ai-helper.exe')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination (Join-Path $standaloneRoot 'LICENSE.txt')
@@ -40,49 +42,53 @@ Compress-Archive -LiteralPath @(
 
 $installerSig = "$installer.sig"
 $sigName = "$installerName.sig"
-$hasSig = Test-Path -LiteralPath $installerSig -PathType Leaf
+if (-not (Test-Path -LiteralPath $installerSig -PathType Leaf)) {
+    throw "Signature file not found: $installerSig. Set TAURI_SIGNING_PRIVATE_KEY during build; unsigned packages cannot be released."
+}
 
-if ($hasSig) {
-    Copy-Item -LiteralPath $installerSig -Destination (Join-Path $assetRoot $sigName)
-    $sigContent = (Get-Content -LiteralPath $installerSig -Raw -Encoding UTF8).Trim()
-    
-    $notesFile = Join-Path $repoRoot "docs/releases/$Tag.md"
-    $notes = if (Test-Path -LiteralPath $notesFile) {
-        Get-Content -LiteralPath $notesFile -Raw -Encoding UTF8
-    } else {
-        "AI Helper $Tag"
-    }
+Copy-Item -LiteralPath $installerSig -Destination (Join-Path $assetRoot $sigName)
+$sigContent = (Get-Content -LiteralPath $installerSig -Raw -Encoding UTF8).Trim()
+if ([string]::IsNullOrWhiteSpace($sigContent)) {
+    throw "Installer signature is empty: $installerSig"
+}
 
-    # 国内高速 GitHub 反代镜像，彻底解决无 VPN 环境下直连 objects.githubusercontent.com 出现丢包、超时或无法下载的问题
-    $repository = $env:GITHUB_REPOSITORY
-    if (-not $repository) { throw 'GITHUB_REPOSITORY is required for release URLs.' }
-    $downloadUrl = "https://github.com/$repository/releases/download/$Tag/$installerName"
+$notesFile = Join-Path $repoRoot "docs/releases/$Tag.md"
+$notes = if (Test-Path -LiteralPath $notesFile) {
+    Get-Content -LiteralPath $notesFile -Raw -Encoding UTF8
+} else {
+    "AI Helper $Tag"
+}
 
-    $latestManifest = [ordered]@{
-        version = $package.version
-        notes = $notes.Trim()
-        pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-        platforms = @{
-            "windows-x86_64" = @{
-                signature = $sigContent
-                url = $downloadUrl
-            }
+$downloadUrl = "https://ne.aineapi.com/downloads/nez-api/$installerName"
+$sha256 = (Get-FileHash -LiteralPath (Join-Path $assetRoot $installerName) -Algorithm SHA256).Hash.ToLowerInvariant()
+$versionParts = $package.version.ToString().Split('.')
+$releaseSeq = ([int64]$versionParts[0] * 1000000) + ([int64]$versionParts[1] * 1000) + ([int64]$versionParts[2])
+
+$latestManifest = [ordered]@{
+    schema_version = 1
+    product = 'ai-helper'
+    channel = 'stable'
+    version = $package.version
+    release_seq = $releaseSeq
+    notes = $notes.Trim()
+    pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    platforms = @{
+        "windows-x86_64" = @{
+            signature = $sigContent
+            url = $downloadUrl
+            sha256 = $sha256
         }
     }
-
-    $latestJsonPath = Join-Path $assetRoot 'windows-latest.json'
-    $latestJsonContent = $latestManifest | ConvertTo-Json -Depth 5
-    [System.IO.File]::WriteAllText($latestJsonPath, $latestJsonContent, $utf8NoBom)
-    Write-Host "Generated update manifest: $latestJsonPath"
-} else {
-    Write-Warning "Signature file not found: $installerSig. (Updater latest.json will not be generated. Ensure TAURI_SIGNING_PRIVATE_KEY is set during build.)"
 }
 
-$filesToCheck = @($installerName, $zipName)
-if ($hasSig) {
-    $filesToCheck += $sigName
-    $filesToCheck += 'windows-latest.json'
-}
+$latestJsonPath = Join-Path $assetRoot 'latest.json'
+$latestJsonContent = $latestManifest | ConvertTo-Json -Depth 5
+[System.IO.File]::WriteAllText($latestJsonPath, $latestJsonContent, $utf8NoBom)
+Write-Host "Generated update manifest: $latestJsonPath"
+
+& (Join-Path $PSScriptRoot 'sign-update-file.ps1') -FilePath $latestJsonPath
+
+$filesToCheck = @($installerName, $zipName, $sigName, 'latest.json', 'latest.json.sig')
 
 $checksums = foreach ($name in $filesToCheck) {
     $filePath = Join-Path $assetRoot $name

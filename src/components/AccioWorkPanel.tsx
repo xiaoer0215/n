@@ -1,7 +1,3 @@
-import WorkspaceActions from "./WorkspaceActions";
-import { useApiEndpointState } from "../lib/site-content";
-import { t, useLocale } from "../lib/i18n";
-import { useConfigReload } from "./ConfigChangeNotice";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -23,7 +19,7 @@ import {
   Cpu,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { ToolHeadingIcon } from "./ToolIcon";
+import { AccioWorkIcon } from "./BrandIcons";
 import {
   getAccioConfig,
   startAccioBridge,
@@ -31,14 +27,20 @@ import {
   getAccioBridgeStatus,
   fetchCodexModels,
   checkAppProcessStatus,
+  restartTargetApp,
 } from "../lib/api";
 import { ConfigPathBar } from "./ConfigPathBar";
 import { NodeCardSelector } from "./NodeCardSelector";
 import { ApiKeyInput } from "./ApiKeyInput";
+import { ChannelGroupMonitor } from "./ChannelGroupMonitor";
 import { ModelInput } from "./ModelInput";
 import { Label } from "./ui/label";
 import { cn } from "../lib/utils";
-import { type AccioConfig, type AccioBridgeStatus } from "../types";
+import {
+  PRESET_URLS,
+  type AccioConfig,
+  type AccioBridgeStatus,
+} from "../types";
 import { useModelFetch } from "../lib/useModelFetch";
 import { useBoundTokenGroup } from "../lib/useBoundTokenGroup";
 import { SpotlightCard } from "./react-bits/SpotlightCard";
@@ -63,10 +65,10 @@ const stepVariants = {
 const TOTAL_STEPS = 5;
 
 export function AccioWorkPanel() {
-  useLocale();
-  const [url, setUrl] = useApiEndpointState();
+  const [url, setUrl] = useState<string>(PRESET_URLS[0]);
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");
+  const [imageModel, setImageModel] = useState("");
   const [bridgePort, setBridgePort] = useState<number>(8787);
   const [officialGateway, setOfficialGateway] = useState(
     "https://phoenix-gw.alibaba.com",
@@ -88,6 +90,7 @@ export function AccioWorkPanel() {
   const [bridgeActionLoading, setBridgeActionLoading] = useState(false);
 
   const [clientRunning, setClientRunning] = useState(false);
+  const [restartingClient, setRestartingClient] = useState(false);
 
   const [testModalOpen, setTestModalOpen] = useState(false);
 
@@ -101,14 +104,13 @@ export function AccioWorkPanel() {
   const { models, refreshingModels, refreshModels } = useModelFetch(
     url,
     apiKey,
-    (url, key) => fetchCodexModels(url, key, "acciowork"),
+    fetchCodexModels,
   );
   const { group: apiKeyGroup, onBoundTokenChange } = useBoundTokenGroup(
     "acciowork",
     apiKey,
   );
 
-  useConfigReload("acciowork", () => load());
   const load = async (silent = false) => {
     if (!silent) {
       setLoading(true);
@@ -121,13 +123,14 @@ export function AccioWorkPanel() {
       setAppPath(cfg.app_path ?? null);
 
       if (!silent) {
-        if (cfg.base_url?.trim()) {
+        if (cfg.config_exists && cfg.base_url?.trim()) {
           setUrl(cfg.base_url.trim());
         } else {
-          setUrl("");
+          setUrl(PRESET_URLS[0]);
         }
         setApiKey(cfg.api_key || "");
         setModel(cfg.model || "");
+        setImageModel(cfg.image_model || "");
         setBridgePort(cfg.bridge_port || 8787);
         setOfficialGateway(
           cfg.official_gateway || "https://phoenix-gw.alibaba.com",
@@ -154,7 +157,7 @@ export function AccioWorkPanel() {
         setMaxStepReached(TOTAL_STEPS - 1);
       }
     } catch (e) {
-      toast.error(t("ui.f05a173bb110", { v0: e }));
+      toast.error(`读取 Accio Work 配置失败: ${e}`);
     } finally {
       if (!silent) {
         setLoading(false);
@@ -173,16 +176,26 @@ export function AccioWorkPanel() {
     fallbackOfficial,
     preventOfficialLeak,
     autoStartBridge,
+    imageModel,
   ]);
 
   useEffect(() => {
     void load();
     const timer = setInterval(() => {
       void getAccioBridgeStatus()
-        .then(setBridgeStatus)
+        .then((s) => {
+          setBridgeStatus((prev) => {
+            if (prev.is_running === s.is_running && prev.port === s.port) {
+              return prev;
+            }
+            return s;
+          });
+        })
         .catch(() => {});
       void checkAppProcessStatus("acciowork")
-        .then(setClientRunning)
+        .then((running) => {
+          setClientRunning((prev) => (prev === running ? prev : running));
+        })
         .catch(() => {});
     }, 5000);
     return () => clearInterval(timer);
@@ -194,7 +207,7 @@ export function AccioWorkPanel() {
       if (bridgeStatus.is_running) {
         await stopAccioBridge();
         setBridgeStatus({ is_running: false, port: null });
-        toast.info(t("ui.c40cd3f28c35"));
+        toast.info("已停止 Accio Work 本地 Bridge 网关");
       } else {
         const boundPort = await startAccioBridge(bridgePort);
         const actualStatus = await getAccioBridgeStatus().catch(() => ({
@@ -206,11 +219,11 @@ export function AccioWorkPanel() {
           setBridgePort(actualStatus.port);
         }
         toast.success(
-          t("ui.36d43a726a91", { v0: actualStatus.port || boundPort }),
+          `Accio Work Bridge 已成功启动，监听端口: ${actualStatus.port || boundPort}`,
         );
       }
     } catch (e) {
-      toast.error(t("ui.f57bd1c8d5c0", { v0: e }));
+      toast.error(`Bridge 网关操作失败: ${e}`);
     } finally {
       setBridgeActionLoading(false);
     }
@@ -222,11 +235,29 @@ export function AccioWorkPanel() {
       await stopAccioBridge().catch(() => {});
       const boundPort = await startAccioBridge(bridgePort);
       setBridgeStatus({ is_running: true, port: boundPort });
-      toast.success(t("ui.428b1baf1a2d", { v0: boundPort }));
+      toast.success(`Accio Work Bridge 已重启，监听端口: ${boundPort}`);
     } catch (e) {
-      toast.error(t("ui.598e05172f57", { v0: e }));
+      toast.error(`重启 Bridge 失败: ${e}`);
     } finally {
       setBridgeActionLoading(false);
+    }
+  };
+
+  const handleLaunchClient = async () => {
+    setRestartingClient(true);
+    try {
+      // 启动前确保 Bridge 在运行
+      if (!bridgeStatus.is_running) {
+        const boundPort = await startAccioBridge(bridgePort);
+        setBridgeStatus({ is_running: true, port: boundPort });
+      }
+      const msg = await restartTargetApp("acciowork");
+      toast.success(msg || "已拉起 Accio Work 客户端 (自动注入本地网关环境)");
+      setClientRunning(true);
+    } catch (e) {
+      toast.error(`拉起 Accio Work 客户端失败: ${e}`);
+    } finally {
+      setRestartingClient(false);
     }
   };
 
@@ -240,19 +271,20 @@ export function AccioWorkPanel() {
     prevent_official_leak: preventOfficialLeak,
     auto_start_bridge: autoStartBridge,
     cached_models: models.map((m) => m.id),
+    image_model: imageModel.trim(),
   };
 
   const handleSave = () => {
     if (!apiKey.trim()) {
-      toast.warning(t("ui.99a3ab7c4480"));
+      toast.warning("请输入 API Key");
       return;
     }
     if (!model.trim()) {
-      toast.warning(t("ui.362d5a86e453"));
+      toast.warning("请选择或输入测试模型");
       return;
     }
-    if (!showSummary && (currentStep !== TOTAL_STEPS - 1 || !configConfirmed)) {
-      toast.warning(t("ui.97ddd03fc188"));
+    if (currentStep !== TOTAL_STEPS - 1 || !configConfirmed) {
+      toast.warning("请先勾选确认配置无误");
       if (currentStep !== TOTAL_STEPS - 1) {
         goToStep(TOTAL_STEPS - 1);
       }
@@ -264,7 +296,7 @@ export function AccioWorkPanel() {
   // ── 步骤导航 ──
   const goToStep = (step: number) => {
     if (step > 1 && !apiKey.trim()) {
-      toast.warning(t("ui.4660206d9c15"));
+      toast.warning("请先在第 2 步输入 API Key");
       setDirection(1 > currentStep ? 1 : -1);
       setCurrentStep(1);
       setShowSummary(false);
@@ -272,7 +304,7 @@ export function AccioWorkPanel() {
       return;
     }
     if (step > 2 && !model.trim()) {
-      toast.warning(t("ui.b9fb83a45081"));
+      toast.warning("请先在第 3 步选择或输入测试模型");
       setDirection(2 > currentStep ? 1 : -1);
       setCurrentStep(2);
       setShowSummary(false);
@@ -289,11 +321,11 @@ export function AccioWorkPanel() {
   };
   const goNext = () => {
     if (currentStep === 1 && !apiKey.trim()) {
-      toast.warning(t("ui.99a3ab7c4480"));
+      toast.warning("请输入 API Key");
       return;
     }
     if (currentStep === 2 && !model.trim()) {
-      toast.warning(t("ui.362d5a86e453"));
+      toast.warning("请选择或输入测试模型");
       return;
     }
     if (currentStep < TOTAL_STEPS - 1) goToStep(currentStep + 1);
@@ -313,23 +345,20 @@ export function AccioWorkPanel() {
     apiKey.length > 8
       ? `${apiKey.slice(0, 4)}...${apiKey.slice(-4)}`
       : apiKey
-        ? t("ui.c6f6a42e6f8d")
+        ? "已填写"
         : undefined;
 
   const STEPS: StepDef[] = [
-    { label: t("ui.454da0d646d3"), summary: urlSummary },
+    { label: "接入节点", summary: urlSummary },
     { label: "API Key", summary: keySummary },
-    { label: t("ui.4e769dd289db"), summary: model || undefined },
+    { label: "选择模型", summary: model || undefined },
     {
-      label: t("ui.14c7ac680752"),
+      label: "Bridge 网关",
       summary: bridgeStatus.is_running
-        ? t("ui.dec235ab1b65", { v0: bridgeStatus.port || bridgePort })
-        : t("ui.5464aca4a129"),
+        ? `在线 :${bridgeStatus.port || bridgePort}`
+        : "未启动",
     },
-    {
-      label: t("ui.6d9a386c6586"),
-      summary: configConfirmed ? t("ui.d9fea67ad2be") : undefined,
-    },
+    { label: "确认配置", summary: configConfirmed ? "已确认" : undefined },
   ];
 
   // ── 各步骤内容渲染 ──
@@ -339,26 +368,26 @@ export function AccioWorkPanel() {
         return (
           <div className="p-4 flex flex-col gap-4">
             <SpotlightCard
-              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm dark:shadow-none flex flex-col"
-              spotlightColor="rgba(255, 106, 0, 0.12)"
+              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm dark:shadow-none flex flex-col"
+              spotlightColor="rgba(255, 255, 255, 0.08)"
             >
               <div className="flex items-center justify-between mb-3 flex-shrink-0">
                 <Label className="text-xs font-semibold text-slate-800 dark:text-gray-200 flex items-center gap-2">
-                  <Server size={14} className="text-orange-500" />
-                  {t("ui.7f63cd1d81db")}
+                  <Server size={14} className="text-black dark:text-white" />
+                  API 服务网关节点
                 </Label>
                 <span className="text-[11px] text-slate-400 dark:text-gray-500">
-                  {t("ui.19fccf88d80e")}
+                  支持多线路故障切换
                 </span>
               </div>
               <NodeCardSelector
                 value={url}
                 onChange={setUrl}
-                accentColor="orange"
               />
             </SpotlightCard>
             <p className="text-[11px] text-slate-500 dark:text-gray-400 text-center px-2">
-              {t("ui.2dee9749e655")}
+              选择一个距离最近或延迟最低的接入节点，Bridge
+              网关将通过此节点转发请求。
             </p>
           </div>
         );
@@ -367,18 +396,18 @@ export function AccioWorkPanel() {
         return (
           <div className="p-4 flex flex-col gap-4">
             <SpotlightCard
-              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm dark:shadow-none"
-              spotlightColor="rgba(255, 106, 0, 0.12)"
+              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm dark:shadow-none"
+              spotlightColor="rgba(255, 255, 255, 0.08)"
             >
               <ApiKeyInput
                 title="API Key"
                 badgeText="accio_config.json"
                 value={apiKey}
+                destinationUrl={url}
                 onChange={setApiKey}
-                placeholder={t("ui.6a25380f4466")}
+                placeholder="sk-... (填入所选服务商的 API 密钥)"
                 storageLocation="~/.ai-helper/accio_config.json"
-                hintText={t("ui.52309c14636f")}
-                accentColor="orange"
+                hintText="用于向中转节点发起大模型请求认证"
                 toolName="Accio Work"
                 toolId="acciowork"
                 onBoundTokenChange={onBoundTokenChange}
@@ -391,24 +420,55 @@ export function AccioWorkPanel() {
         return (
           <div className="p-4 flex flex-col gap-4">
             <SpotlightCard
-              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm dark:shadow-none"
-              spotlightColor="rgba(255, 106, 0, 0.12)"
+              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm dark:shadow-none"
+              spotlightColor="rgba(255, 255, 255, 0.08)"
             >
               <ModelInput
                 value={model}
                 onChange={setModel}
                 models={models}
-                placeholder={t("ui.55b3fd4467dd")}
+                placeholder="选择或输入测试模型名称"
                 id="accio-models"
                 onRefresh={() => void refreshModels()}
                 refreshing={refreshingModels}
-                accentColor="orange"
               />
+              <div className="mt-4 space-y-1.5">
+                <label className="text-xs font-medium text-slate-700 dark:text-gray-300">
+                  生图模型（可选，未填写时生图保持关闭）
+                </label>
+                <input
+                  value={imageModel}
+                  onChange={(e) => setImageModel(e.target.value)}
+                  placeholder="例如 dall-e-3"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-black dark:border-white/10 dark:bg-white/5 dark:text-white"
+                />
+                <div className="mt-2 p-2 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20">
+                  <div className="flex items-start gap-2">
+                    <svg className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                    </svg>
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                        重要说明：本地预算限制
+                      </p>
+                      <p className="text-[11px] text-amber-700 dark:text-amber-400 leading-relaxed">
+                        生图需要有效的<strong>本地次数预算</strong>。注意：本地预算仅限制请求次数，不能替代服务端账户额度硬限。服务端扣费仍以实际使用量为准。预算不可用时自动禁用生图功能。
+                      </p>
+                      <p className="text-[10px] text-amber-600 dark:text-amber-500">
+                        清空模型并保存即可关闭生图功能。
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </SpotlightCard>
 
             <div className="p-2.5 rounded-xl bg-slate-50/70 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/5 text-[11px] text-slate-500 dark:text-gray-400 leading-relaxed flex items-start gap-2">
-              <Sparkles size={13} className="text-orange-500 shrink-0 mt-0.5" />
-              <span>{t("ui.09613140dbaf")}</span>
+              <Sparkles size={13} className="text-black dark:text-white shrink-0 mt-0.5" />
+              <span>
+                Accio Work 发送的内部 RLab 模型调用将由本地 Bridge
+                网关透明转译为您在此选定的通用大模型，并实时模拟 15 秒心跳保活。
+              </span>
             </div>
           </div>
         );
@@ -417,31 +477,34 @@ export function AccioWorkPanel() {
         return (
           <div className="p-4 flex flex-col gap-4">
             <SpotlightCard
-              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm dark:shadow-none flex flex-col"
-              spotlightColor="rgba(255, 106, 0, 0.12)"
+              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm dark:shadow-none flex flex-col"
+              spotlightColor="rgba(255, 255, 255, 0.08)"
             >
               <div className="flex items-center justify-between mb-3 flex-shrink-0">
                 <Label className="text-xs font-semibold text-slate-800 dark:text-gray-200 flex items-center gap-2">
-                  <Sliders size={14} className="text-orange-500" />
-                  {t("ui.1ecf887f2d25")}
+                  <Sliders size={14} className="text-black dark:text-white" />
+                  本地 Bridge 网关与熔断防护
                 </Label>
                 <span className="text-[11px] text-slate-400 dark:text-gray-500">
-                  {t("ui.093c45410a26")}
+                  进程安全守护
                 </span>
               </div>
 
               {/* 核心架构说明横幅：为什么必须开启 Bridge */}
-              <div className="p-3 rounded-xl border border-amber-200/80 bg-amber-50/70 dark:border-amber-500/25 dark:bg-amber-500/10 mb-3.5 flex items-start gap-2.5">
+              <div className="p-3 rounded-xl border border-neutral-200 bg-neutral-50 dark:border-white/10 dark:bg-white/5 mb-3.5 flex items-start gap-2.5">
                 <AlertCircle
                   size={15}
-                  className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5"
+                  className="text-black dark:text-white shrink-0 mt-0.5"
                 />
                 <div className="space-y-0.5 text-[11px]">
-                  <span className="font-semibold text-amber-900 dark:text-amber-200">
-                    {t("ui.9d435f50f323")}
+                  <span className="font-semibold text-black dark:text-white">
+                    核心说明：必须开启 Bridge 才能在 Accio Work 中使用自定义模型
                   </span>
                   <p className="text-slate-600 dark:text-gray-300 leading-relaxed">
-                    {t("ui.4fc466e19764")}
+                    Accio Work 桌面端通过专有的阿里巴巴 RLab ADK
+                    协议通信，不支持直接配置第三方 API。必须保持本地 Bridge
+                    网关在后台常驻运行，才能实时转译请求。AI Helper
+                    支持托盘守护，关闭主窗口时网关不中断。
                   </p>
                 </div>
               </div>
@@ -451,13 +514,15 @@ export function AccioWorkPanel() {
                 <div className="flex items-start justify-between gap-3">
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2">
-                      <Radio size={14} className="text-orange-500" />
+                      <Radio size={14} className="text-black dark:text-white" />
                       <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                        {t("ui.3d1c0ce22cd2")}
+                        随 AI Helper 自动拉起 Bridge (后台常驻)
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-gray-400 leading-relaxed">
-                      {t("ui.fbb89a010037")}
+                      开启后，AI Helper 启动时将自动在后台保持 Bridge
+                      在线。关闭主窗口时将自动最小化至系统托盘，避免 Bridge
+                      中断退出。
                     </p>
                   </div>
                   <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5">
@@ -467,26 +532,27 @@ export function AccioWorkPanel() {
                       onChange={(e) => setAutoStartBridge(e.target.checked)}
                       className="sr-only peer"
                     />
-                    <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-white/10 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-orange-500" />
+                    <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-white/10 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-black dark:peer-checked:bg-white dark:peer-checked:after:bg-black" />
                   </label>
                 </div>
               </div>
 
               {/* 防耗豆熔断开关 */}
-              <div className="p-3 rounded-xl border border-orange-200/80 bg-orange-50/50 dark:border-orange-500/20 dark:bg-orange-500/5 mb-3.5">
+              <div className="p-3 rounded-xl border border-neutral-200/80 bg-neutral-100/50 dark:border-white/10 dark:bg-white/5 mb-3.5">
                 <div className="flex items-start justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
                       <ShieldCheck
                         size={15}
-                        className="text-orange-600 dark:text-orange-400"
+                        className="text-black dark:text-white"
                       />
                       <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                        {t("ui.1a75d6199cce")}
+                        防官方直连熔断 (保护 i 豆余额)
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-600 dark:text-gray-300 leading-relaxed">
-                      {t("ui.b95a3b0743b5")}
+                      启动客户端时自动注入专属网关，并在后台严密守护。一旦检测到未路由的直连请求，将自动阻断，杜绝意外消耗阿里巴巴国际站官方
+                      i 豆。
                     </p>
                   </div>
                   <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5">
@@ -496,7 +562,7 @@ export function AccioWorkPanel() {
                       onChange={(e) => setPreventOfficialLeak(e.target.checked)}
                       className="sr-only peer"
                     />
-                    <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-white/10 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-orange-500" />
+                    <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-white/10 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-black dark:peer-checked:bg-white dark:peer-checked:after:bg-black" />
                   </label>
                 </div>
               </div>
@@ -505,7 +571,7 @@ export function AccioWorkPanel() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-slate-700 dark:text-gray-300 flex items-center justify-between">
-                    <span>{t("ui.35415403f47a")}</span>
+                    <span>本地网关端口 (Port)</span>
                     <span className="text-[10px] text-slate-400 font-mono">
                       8787..=8807
                     </span>
@@ -518,18 +584,18 @@ export function AccioWorkPanel() {
                     onChange={(e) =>
                       setBridgePort(Number(e.target.value) || 8787)
                     }
-                    className="w-full h-9 px-3 rounded-lg font-mono text-xs bg-slate-50/80 dark:bg-[#141724]/80 border border-slate-200 dark:border-white/10 text-slate-900 dark:text-gray-200 focus:bg-white dark:focus:bg-[#141724] focus:border-orange-500 focus:ring-1 focus:ring-orange-500/30 outline-none"
+                    className="w-full h-9 px-3 rounded-lg font-mono text-xs bg-slate-50/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-900 dark:text-gray-200 focus:bg-white dark:focus:bg-black focus:border-black dark:focus:border-white focus:ring-1 focus:ring-black/20 dark:focus:ring-white/20 outline-none"
                     placeholder="8787"
                   />
                 </div>
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-slate-700 dark:text-gray-300">
-                    {t("ui.64a186083221")}
+                    透明代理官方网关
                   </label>
-                  <div className="flex items-center justify-between h-9 px-3 rounded-lg bg-slate-50/80 dark:bg-[#141724]/80 border border-slate-200 dark:border-white/10">
+                  <div className="flex items-center justify-between h-9 px-3 rounded-lg bg-slate-50/80 dark:bg-white/5 border border-slate-200 dark:border-white/10">
                     <span className="text-xs text-slate-600 dark:text-gray-300">
-                      {t("ui.b51839da08ce")}
+                      业务接口透传
                     </span>
                     <label className="relative inline-flex items-center cursor-pointer shrink-0">
                       <input
@@ -538,19 +604,15 @@ export function AccioWorkPanel() {
                         onChange={(e) => setFallbackOfficial(e.target.checked)}
                         className="sr-only peer"
                       />
-                      <div className="w-8 h-4 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-white/10 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-orange-500" />
+                      <div className="w-8 h-4 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-white/10 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-black dark:peer-checked:bg-white dark:peer-checked:after:bg-black" />
                     </label>
                   </div>
                 </div>
               </div>
 
               <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-white/5 text-[11px] text-slate-400 dark:text-gray-500 flex items-center justify-between">
-                <span>
-                  {t("message.99560684257b", { v0: officialGateway })}
-                </span>
-                <span className="text-[10px] font-mono">
-                  {t("ui.5b90232db8f4")}
-                </span>
+                <span>官方网关: {officialGateway}</span>
+                <span className="text-[10px] font-mono">动态端口自动顺延</span>
               </div>
             </SpotlightCard>
           </div>
@@ -560,15 +622,14 @@ export function AccioWorkPanel() {
         return (
           <div className="p-4 flex flex-col gap-4">
             <ConfigConfirmStep
-              accentColor="orange"
-              spotlightColor="rgba(255, 106, 0, 0.12)"
+              spotlightColor="rgba(255, 255, 255, 0.08)"
               totalSteps={TOTAL_STEPS}
               confirmed={configConfirmed}
               onConfirmedChange={setConfigConfirmed}
               onEditStep={goToStep}
               items={[
                 {
-                  label: t("ui.454da0d646d3"),
+                  label: "接入节点",
                   value: urlSummary || url,
                   detail: url,
                   icon: <Server size={14} />,
@@ -576,32 +637,25 @@ export function AccioWorkPanel() {
                 },
                 {
                   label: "API Key",
-                  value: keySummary || t("ui.63595e95b708"),
+                  value: keySummary || "未配置",
                   badge: apiKeyGroup || undefined,
                   icon: <KeyRound size={14} />,
                   stepIndex: 1,
                 },
                 {
-                  label: t("ui.4e769dd289db"),
-                  value: model || t("ui.63595e95b708"),
+                  label: "选择模型",
+                  value: model || "未配置",
                   icon: <Cpu size={14} />,
                   stepIndex: 2,
                 },
                 {
-                  label: t("ui.14c7ac680752"),
-                  value: t("ui.87eb1427429e", {
-                    v0: bridgePort,
-                    v1: autoStartBridge
-                      ? t("ui.6440f7c342b7")
-                      : t("ui.ecbb2f17541c"),
-                  }),
+                  label: "Bridge 网关",
+                  value: `端口 :${bridgePort} · ${autoStartBridge ? "自动拉起" : "手动启动"}`,
                   detail: [
                     preventOfficialLeak
-                      ? t("ui.905514b316a3")
-                      : t("ui.5852a8801071"),
-                    fallbackOfficial
-                      ? t("ui.cffa9ef6881e")
-                      : t("ui.fa05f2094db8"),
+                      ? "已开启防官方直连熔断"
+                      : "未开启防泄漏熔断",
+                    fallbackOfficial ? "官方接口透传" : "关闭官方透传",
                   ].join(" · "),
                   icon: <Radio size={14} />,
                   stepIndex: 3,
@@ -617,31 +671,29 @@ export function AccioWorkPanel() {
   };
 
   // ── 摘要视图 ──
-  const SummarySection = () => (
+  const renderSummarySection = () => (
     <div className="w-full flex flex-col gap-4">
       <SpotlightCard
-        className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm"
-        spotlightColor="rgba(255, 106, 0, 0.12)"
+        className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+        spotlightColor="rgba(255, 255, 255, 0.08)"
       >
         <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100 dark:border-white/5">
           <div className="flex items-center gap-2">
             <CheckCircle2 size={18} className="text-emerald-500" />
             <span className="text-sm font-semibold text-slate-900 dark:text-white">
-              {t("ui.2f8f89f2092a")}
+              当前配置概览
             </span>
           </div>
-          <span className="text-[11px] font-mono text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-500/10 px-2 py-0.5 rounded-md border border-orange-200 dark:border-orange-500/20">
-            {bridgeStatus.is_running
-              ? t("ui.ec3dc7f73e2b")
-              : t("ui.805c738ed30a")}
+          <span className="text-[11px] font-mono text-neutral-800 dark:text-neutral-200 bg-neutral-100 dark:bg-white/10 px-2 py-0.5 rounded-full border border-neutral-200 dark:border-white/10">
+            {bridgeStatus.is_running ? "Bridge 运行中" : "网关就绪"}
           </span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
           <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5">
             <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-              <Server size={13} className="text-orange-500" />
-              <span>{t("ui.e83d1c572f65")}</span>
+              <Server size={13} className="text-black dark:text-white" />
+              <span>服务网关节点</span>
             </div>
             <div
               className="text-xs font-mono font-medium text-slate-800 dark:text-gray-200 truncate"
@@ -653,45 +705,42 @@ export function AccioWorkPanel() {
 
           <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5 min-w-0">
             <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-              <KeyRound size={13} className="text-orange-500 shrink-0" />
-              <span>{t("ui.309dd9bf415f")}</span>
+              <KeyRound size={13} className="text-black dark:text-white shrink-0" />
+              <span>API Key 凭据</span>
             </div>
             {apiKeyGroup ? (
               <div className="mb-1 min-w-0">
                 <span
-                  className="inline-block max-w-full px-1.5 py-0.5 rounded-md border text-[10px] font-medium leading-snug break-words bg-orange-50 text-orange-600 border-orange-200/80 dark:bg-orange-500/15 dark:text-orange-300 dark:border-orange-500/25"
-                  title={t("ui.383f5c817104", { v0: apiKeyGroup })}
+                  className="inline-block max-w-full px-1.5 py-0.5 rounded-md border text-[10px] font-medium leading-snug break-words bg-neutral-100 text-neutral-800 border-neutral-200 dark:bg-white/10 dark:text-neutral-200 dark:border-white/10"
+                  title={`所属分组：${apiKeyGroup}`}
                 >
                   {apiKeyGroup}
                 </span>
               </div>
             ) : null}
             <div className="text-xs font-mono font-medium text-slate-800 dark:text-gray-200 truncate">
-              {keySummary || t("ui.63595e95b708")}
+              {keySummary || "未配置"}
             </div>
           </div>
 
           <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5">
             <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-              <Cpu size={13} className="text-orange-500" />
-              <span>{t("ui.bb2a9685f435")}</span>
+              <Cpu size={13} className="text-black dark:text-white" />
+              <span>目标映射模型</span>
             </div>
-            <div className="text-xs font-mono font-medium text-orange-600 dark:text-orange-400 truncate">
-              {model || t("ui.63595e95b708")}
+            <div className="text-xs font-mono font-medium text-black dark:text-white truncate">
+              {model || "未配置"}
             </div>
           </div>
 
           <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5">
             <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-              <Radio size={13} className="text-orange-500" />
-              <span>{t("ui.cbf29a3662f0")}</span>
+              <Radio size={13} className="text-black dark:text-white" />
+              <span>Bridge 网关端口</span>
             </div>
             <div className="text-xs font-mono font-medium text-slate-800 dark:text-gray-200 truncate">
               :{bridgeStatus.port || bridgePort} (
-              {bridgeStatus.is_running
-                ? t("ui.0373ff923114")
-                : t("ui.5464aca4a129")}
-              )
+              {bridgeStatus.is_running ? "在线" : "未启动"})
             </div>
           </div>
         </div>
@@ -703,16 +752,16 @@ export function AccioWorkPanel() {
                   clientRunning
                     ? "bg-emerald-500 animate-pulse"
                     : isInstalled
-                      ? "bg-blue-400"
-                      : "bg-slate-400"
+                      ? "bg-neutral-500"
+                      : "bg-neutral-300 dark:bg-neutral-700"
                 }`}
               />
               <span className="text-slate-700 dark:text-gray-300 truncate">
                 {clientRunning
-                  ? t("ui.d29126b64b64")
+                  ? "Accio Work 客户端运行中"
                   : isInstalled
-                    ? t("ui.f273a3c1a014")
-                    : t("ui.1faa53f4c82a")}
+                    ? "客户端已安装就绪"
+                    : "未检测到默认安装路径"}
               </span>
             </div>
             {appPath ? (
@@ -724,53 +773,63 @@ export function AccioWorkPanel() {
               </span>
             ) : (
               <span className="text-[10px] text-amber-500">
-                {t("ui.025cecd9e68f")}
+                可在【路径管理】中指定
               </span>
             )}
           </div>
         </div>
       </SpotlightCard>
 
+      {/* 实时通道分组健康监控面板（概览模式直接呈现） */}
+      <ChannelGroupMonitor
+        toolName="Accio Work"
+        toolId="acciowork"
+        hasConfiguredKey={Boolean(apiKey?.trim())}
+        configuredKey={apiKey}
+        currentGroupName={apiKeyGroup}
+      />
     </div>
   );
 
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center flex-1 h-full min-h-[300px] gap-3">
-        <Loader2 className="animate-spin text-orange-500" size={36} />
+        <Loader2 className="animate-spin text-black dark:text-white" size={36} />
         <span className="text-xs text-slate-500 dark:text-gray-400 animate-pulse">
-          {t("ui.49881b0f8d12")}
+          正在读取 Accio Work 本地配置与网关状态...
         </span>
       </div>
     );
   }
 
   return (
-    <div className="tool-config-panel w-full flex flex-col gap-6 pb-4">
+    <div className="w-full min-h-full flex flex-col justify-between gap-5 pb-2">
       {/* ── 标题栏 ── */}
-      <div className="tool-panel-header flex flex-col gap-4 pb-5 border-b border-slate-200/80 dark:border-white/10 flex-shrink-0">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3.5 border-b border-slate-200/80 dark:border-white/10 flex-shrink-0">
         <div className="flex items-center gap-3">
-          <ToolHeadingIcon id="acciowork" />
+          <div className="w-10 h-10 rounded-xl bg-neutral-100 text-black border border-neutral-200 dark:bg-white/10 dark:text-white dark:border-white/10 flex items-center justify-center flex-shrink-0 shadow-xs">
+            <AccioWorkIcon size={24} />
+          </div>
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-base font-bold text-slate-900 dark:text-white">
-                {t("ui.f481feabf25c")}
+                Accio Work 接入配置
               </h1>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 dark:bg-orange-500/10 dark:text-orange-300 dark:border-orange-500/30">
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-800 border border-neutral-200 dark:bg-white/10 dark:text-neutral-200 dark:border-white/10">
                 Alibaba International / RLab Bridge
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-              {t("ui.40cd25cf6715")}
+              为阿里巴巴国际站 Accio Work 桌面客户端提供智能转译网关，零耗 i
+              豆对接任意第三方大模型
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2.5">
-          {/* 与同一行操作按钮保持相同高度。 */}
+          {/* Bridge 网关运行状态微胶囊 */}
           <div
-            data-ui="bridge-status"
-            className={`flex h-9 shrink-0 items-center gap-1.5 px-2.5 rounded-md text-xs font-mono border ${
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono border ${
               bridgeStatus.is_running
                 ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
                 : "bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-gray-400 border-slate-200 dark:border-white/10"
@@ -785,8 +844,8 @@ export function AccioWorkPanel() {
             />
             <span>
               {bridgeStatus.is_running
-                ? t("ui.7a6908958b92", { v0: bridgeStatus.port || bridgePort })
-                : t("ui.46c6e7f663cf")}
+                ? `Bridge 在线 (:${bridgeStatus.port || bridgePort})`
+                : "Bridge 未启动"}
             </span>
           </div>
 
@@ -794,11 +853,11 @@ export function AccioWorkPanel() {
             <button
               type="button"
               onClick={() => goToStep(0)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors bg-orange-50 hover:bg-orange-100 border-orange-200 text-orange-700 dark:bg-orange-500/10 dark:hover:bg-orange-500/20 dark:border-orange-500/30 dark:text-orange-300 shadow-2xs cursor-pointer"
-              title={t("ui.e88600ebcc8d")}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors bg-neutral-100 hover:bg-neutral-200 border-neutral-200 text-black dark:bg-white/10 dark:hover:bg-white/20 dark:border-white/20 dark:text-white shadow-2xs cursor-pointer"
+              title="切换到分步配置向导引导模式"
             >
               <Sparkles size={12} />
-              <span>{t("ui.a5f46fb54bb8")}</span>
+              <span>分步向导</span>
             </button>
           )}
 
@@ -806,17 +865,15 @@ export function AccioWorkPanel() {
             type="button"
             onClick={() => void load()}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors bg-white hover:bg-slate-50 border-slate-200 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:border-white/10 dark:text-gray-300 shadow-2xs cursor-pointer"
-            title={t("ui.0d9e9ec60c06")}
+            title="重新载入本地配置"
           >
             <RefreshCw size={12} />
-            <span>{t("common.reload")}</span>
+            <span>重新载入</span>
           </button>
-          {showSummary && <WorkspaceActions agent="acciowork" />}
           <ConfigPathBar
             path={configPath}
             shortPath="~/.ai-helper/accio_config.json"
             exists={configExists}
-            accentColor="orange"
           />
         </div>
       </div>
@@ -828,16 +885,15 @@ export function AccioWorkPanel() {
             steps={STEPS}
             currentStep={currentStep}
             onStepClick={goToStep}
-            accentColor="orange"
             maxStepReached={maxStepReached}
           />
         </div>
       )}
 
       {/* ── 主内容区 ── */}
-      <div className="tool-panel-content w-full flex flex-col gap-4">
+      <div className="w-full flex-1 flex flex-col gap-4">
         {showSummary ? (
-          <SummarySection />
+          renderSummarySection()
         ) : (
           <AnimatePresence mode="wait" custom={direction}>
             <motion.div
@@ -855,41 +911,26 @@ export function AccioWorkPanel() {
         )}
       </div>
 
-      {/* ── 底部导航栏 ── */}
-      <div className="sticky bottom-4 z-20 mt-auto py-2.5 px-4 rounded-2xl bg-white dark:bg-[#0c0e18] border border-white/60 dark:border-white/10 shadow-sm dark:shadow-sm flex-shrink-0 transition-all">
+      {/* ── 底部导航栏 (苹果风毛玻璃悬浮 Dock 栏) ── */}
+      <div className="sticky bottom-0 z-20 mt-auto py-2.5 px-4 rounded-2xl bg-white/45 dark:bg-black/60 backdrop-blur-xl backdrop-saturate-150 border border-white/60 dark:border-white/10 shadow-[0_4px_24px_-2px_rgba(0,0,0,0.06),inset_0_1px_1px_0_rgba(255,255,255,0.7)] dark:shadow-[0_4px_24px_-2px_rgba(0,0,0,0.3),inset_0_1px_1px_0_rgba(255,255,255,0.08)] flex-shrink-0 transition-all">
         {showSummary ? (
-          <div className="workspace-summary-actions flex flex-wrap items-center justify-between gap-3">
-            {/* 左侧：辅助动作与状态指示 */}
-            <div className="flex min-w-0 flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={() => goToStep(0)}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white hover:bg-white text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs cursor-pointer"
-                title={t("ui.b0af77432854")}
-              >
-                <RefreshCw
-                  size={13}
-                  className="text-slate-500 dark:text-gray-400"
-                />
-                <span>{t("ui.0632c4ed79fa")}</span>
-              </button>
-              <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-gray-400 font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-orange-500" />
-                <span>{t("ui.33c8ce6174be")}</span>
-              </div>
-            </div>
-
-            {/* 右侧：主保存操作 */}
-            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={handleSave}
-                disabled={testModalOpen}
-                className="flex items-center justify-center gap-2 px-6 py-2.5 min-h-9 max-w-full min-w-[190px] rounded-xl text-xs font-semibold bg-orange-600 hover:bg-orange-700 active:bg-orange-800 text-white transition-colors shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <Save size={14} />
-                <span>{t("ui.41036a20cdb0")}</span>
-              </button>
+          <div className="flex items-center justify-between gap-4">
+            <button
+              type="button"
+              onClick={() => goToStep(0)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white/60 hover:bg-white/90 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs backdrop-blur-xs cursor-pointer"
+              title="重新启动分步配置向导"
+            >
+              <RefreshCw
+                size={13}
+                className="text-slate-500 dark:text-gray-400"
+              />
+              <span>重新配置向导</span>
+            </button>
+            {/* 配置已生效：概览只读，修改请走配置向导 */}
+            <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-gray-400 font-medium">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              <span>Accio 配置已生效 (accio_config.json)</span>
             </div>
           </div>
         ) : (
@@ -900,17 +941,14 @@ export function AccioWorkPanel() {
                 <button
                   type="button"
                   onClick={goPrev}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white hover:bg-white text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs cursor-pointer"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white/60 hover:bg-white/90 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs backdrop-blur-xs cursor-pointer"
                 >
                   <ChevronLeft size={14} />
-                  <span>{t("common.previous")}</span>
+                  <span>上一步</span>
                 </button>
               ) : null}
               <span className="text-[11px] text-slate-500 dark:text-gray-400 font-medium px-2">
-                {t("message.2b2fce0f7192", {
-                  v0: currentStep + 1,
-                  v1: TOTAL_STEPS,
-                })}
+                步骤 {currentStep + 1} / {TOTAL_STEPS}
               </span>
             </div>
 
@@ -919,10 +957,11 @@ export function AccioWorkPanel() {
               {configExists && (
                 <button
                   type="button"
-                  onClick={() => setShowSummary(true)}
+                  onClick={() => void load()}
                   className="text-xs text-slate-500 hover:text-slate-800 dark:text-gray-400 dark:hover:text-gray-200 px-3 py-2 rounded-lg transition-colors cursor-pointer"
+                  title="放弃未保存的修改并返回概览"
                 >
-                  {t("ui.13e491d46e85")}
+                  返回概览
                 </button>
               )}
 
@@ -930,25 +969,25 @@ export function AccioWorkPanel() {
                 <button
                   type="button"
                   onClick={goNext}
-                  className="flex items-center gap-1.5 px-6 py-2 rounded-xl text-xs font-medium bg-orange-600 hover:bg-orange-700 active:bg-orange-800 text-white transition-colors shadow-xs cursor-pointer"
+                  className="flex items-center gap-1.5 px-6 py-2 rounded-xl text-xs font-medium bg-black hover:bg-neutral-800 text-white dark:bg-white dark:hover:bg-neutral-200 dark:text-black transition-colors shadow-xs cursor-pointer"
                 >
-                  <span>{t("common.next")}</span>
+                  <span>下一步</span>
                   <ChevronRight size={14} />
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={handleSave}
-                  disabled={testModalOpen}
+                  disabled={testModalOpen || !configConfirmed}
                   className={cn(
                     "flex items-center justify-center gap-1.5 px-6 py-2 min-w-[190px] rounded-xl text-xs font-semibold text-white transition-colors shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                     configConfirmed
-                      ? "bg-orange-600 hover:bg-orange-700 active:bg-orange-800"
-                      : "bg-orange-600/80 hover:bg-orange-600",
+                      ? "bg-black hover:bg-neutral-800 text-white dark:bg-white dark:hover:bg-neutral-200 dark:text-black"
+                      : "bg-neutral-400 text-white dark:bg-white/30 dark:text-neutral-400",
                   )}
                 >
                   <Save size={14} />
-                  <span>{t("ui.1e644535a5b7")}</span>
+                  <span>确认并保存 Accio 配置</span>
                 </button>
               )}
             </div>
@@ -973,10 +1012,8 @@ export function AccioWorkPanel() {
               />
               <span>
                 {bridgeStatus.is_running
-                  ? t("ui.7a6908958b92", {
-                      v0: bridgeStatus.port || bridgePort,
-                    })
-                  : t("ui.46c6e7f663cf")}
+                  ? `Bridge 在线 (:${bridgeStatus.port || bridgePort})`
+                  : "Bridge 未启动"}
               </span>
             </div>
             {/* 启动/停止 */}
@@ -985,8 +1022,8 @@ export function AccioWorkPanel() {
               disabled={bridgeActionLoading}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors shadow-2xs cursor-pointer disabled:opacity-60 ${
                 bridgeStatus.is_running
-                  ? "bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100 dark:bg-rose-500/10 dark:border-rose-500/30 dark:text-rose-400"
-                  : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/10 dark:border-emerald-500/30 dark:text-emerald-400"
+                  ? "bg-neutral-100 border-neutral-300 text-neutral-800 hover:bg-neutral-200 dark:bg-neutral-900 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  : "bg-black border-transparent text-white hover:bg-neutral-800 dark:bg-white dark:text-black dark:hover:bg-neutral-200"
               }`}
             >
               {bridgeActionLoading ? (
@@ -996,12 +1033,7 @@ export function AccioWorkPanel() {
               ) : (
                 <Radio size={12} />
               )}
-              <span>
-                {bridgeStatus.is_running
-                  ? t("ui.a17f70a8d3d6")
-                  : t("ui.ebd26da42171")}{" "}
-                Bridge
-              </span>
+              <span>{bridgeStatus.is_running ? "停止" : "启动"} Bridge</span>
             </button>
             {/* 重启（仅在线时显示） */}
             {bridgeStatus.is_running && (
@@ -1010,17 +1042,29 @@ export function AccioWorkPanel() {
                 disabled={bridgeActionLoading}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 dark:bg-white/5 dark:border-white/10 dark:text-gray-300 transition-colors shadow-2xs cursor-pointer disabled:opacity-60"
               >
-                <RotateCcw size={12} />
-                {t("ui.f01842a11b6b")}
+                <RotateCcw size={12} /> 重启
               </button>
             )}
+            {/* 启动客户端 */}
+            <button
+              onClick={() => void handleLaunchClient()}
+              disabled={restartingClient}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-black hover:bg-neutral-800 text-white dark:bg-white dark:hover:bg-neutral-200 dark:text-black shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {restartingClient ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <AccioWorkIcon size={13} />
+              )}
+              <span>{clientRunning ? "重启客户端" : "启动客户端"}</span>
+            </button>
           </div>
           <span
             className={`text-[11px] font-mono ${bridgeStatus.is_running ? "text-emerald-600 dark:text-emerald-400" : "text-rose-500 dark:text-rose-400"}`}
           >
             {bridgeStatus.is_running
               ? `http://127.0.0.1:${bridgeStatus.port || bridgePort}`
-              : t("ui.9832ddea8aa8")}
+              : "⚠️ Bridge 未运行"}
           </span>
         </div>
       </div>

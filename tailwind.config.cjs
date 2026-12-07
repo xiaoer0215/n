@@ -1,9 +1,20 @@
-/** @type {import('tailwindcss').Config} */
+﻿/** @type {import('tailwindcss').Config} */
 module.exports = {
   content: ["./src/index.html", "./src/**/*.{js,ts,jsx,tsx}"],
   darkMode: ["selector", ".dark"],
   theme: {
     extend: {
+      screens: {
+        // 按窗口高度响应：首页 Agent 卡片在高窗口下才启用宽松排版
+        tall: { raw: "(min-height: 820px)" },
+      },
+      spacing: {
+        4.5: "1.125rem",
+        5.5: "1.375rem",
+        8.5: "2.125rem",
+        // ApiKeyInput 输入框高度 (42px)；未定义时 tailwind-merge 仍会剔除 Input 默认的 h-9，导致输入框被压扁
+        10.5: "2.625rem",
+      },
       colors: {
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",
@@ -70,6 +81,8 @@ module.exports = {
         },
       },
       boxShadow: {
+        "2xs": "0 1px 2px 0 rgb(0 0 0 / 0.04)",
+        xs: "0 1px 2px 0 rgb(0 0 0 / 0.05)",
         sm: "0 1px 2px 0 rgb(0 0 0 / 0.05)",
         md: "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)",
         lg: "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)",
@@ -86,10 +99,6 @@ module.exports = {
           "-apple-system",
           "BlinkMacSystemFont",
           '"Segoe UI"',
-          '"Microsoft YaHei UI"',
-          '"Microsoft YaHei"',
-          '"PingFang SC"',
-          '"Noto Sans CJK SC"',
           "Roboto",
           '"Helvetica Neue"',
           "Arial",
@@ -172,5 +181,6 @@ module.exports = {
       },
     },
   },
-  plugins: [],
+  plugins: [require("tailwindcss-animate")],
 };
+

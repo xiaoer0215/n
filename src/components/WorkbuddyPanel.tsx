@@ -1,7 +1,3 @@
-import WorkspaceActions from "./WorkspaceActions";
-import { useApiEndpointState } from "../lib/site-content";
-import { t, useLocale } from "../lib/i18n";
-import { useConfigReload } from "./ConfigChangeNotice";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -23,7 +19,7 @@ import {
   KeyRound,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { ToolHeadingIcon } from "./ToolIcon";
+import { WorkbuddyIcon } from "./BrandIcons";
 import {
   deleteWorkbuddyModel,
   fetchCodexModels,
@@ -32,10 +28,15 @@ import {
 import { ConfigPathBar } from "./ConfigPathBar";
 import { NodeCardSelector } from "./NodeCardSelector";
 import { ApiKeyInput } from "./ApiKeyInput";
+import { ChannelGroupMonitor } from "./ChannelGroupMonitor";
 import { ModelInput } from "./ModelInput";
 import { Label } from "./ui/label";
 import { cn } from "../lib/utils";
-import { type WorkbuddyModelItem, type WorkbuddySavePayload } from "../types";
+import {
+  PRESET_URLS,
+  type WorkbuddyModelItem,
+  type WorkbuddySavePayload,
+} from "../types";
 import { useModelFetch } from "../lib/useModelFetch";
 import { useBoundTokenGroup } from "../lib/useBoundTokenGroup";
 import { SpotlightCard } from "./react-bits/SpotlightCard";
@@ -44,36 +45,11 @@ import { StepIndicator, type StepDef } from "./StepIndicator";
 import { ConfigConfirmStep } from "./ConfigConfirmStep";
 
 const EFFORT_OPTIONS = [
-  {
-    id: "low",
-    get label() {
-      return t("ui.ba6c89bce64b");
-    },
-  },
-  {
-    id: "medium",
-    get label() {
-      return t("ui.086530f8f62c");
-    },
-  },
-  {
-    id: "high",
-    get label() {
-      return t("ui.82a0806da831");
-    },
-  },
-  {
-    id: "xhigh",
-    get label() {
-      return t("ui.614360fc8613");
-    },
-  },
-  {
-    id: "max",
-    get label() {
-      return t("ui.b5996c1867e9");
-    },
-  },
+  { id: "low", label: "低 (low)" },
+  { id: "medium", label: "中 (medium)" },
+  { id: "high", label: "高 (high)" },
+  { id: "xhigh", label: "超高 (xhigh)" },
+  { id: "max", label: "极致 (max)" },
 ] as const;
 
 const INPUT_TOKEN_PRESETS = [
@@ -107,8 +83,7 @@ const stepVariants = {
 const TOTAL_STEPS = 5;
 
 export function WorkbuddyPanel() {
-  useLocale();
-  const [url, setUrl] = useApiEndpointState();
+  const [url, setUrl] = useState<string>(PRESET_URLS[0]);
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("gpt-5.6-sol");
   const [configExists, setConfigExists] = useState(false);
@@ -142,13 +117,13 @@ export function WorkbuddyPanel() {
   ]);
 
   // Token 限制
-  const [maxInputTokens, setMaxInputTokens] = useState<number | "">(32768);
+  const [maxInputTokens, setMaxInputTokens] = useState<number | "">(262144);
   const [maxOutputTokens, setMaxOutputTokens] = useState<number | "">(32768);
 
   const { models, refreshingModels, refreshModels } = useModelFetch(
     url,
     apiKey,
-    (url, key) => fetchCodexModels(url, key, "workbuddy"),
+    fetchCodexModels,
   );
   const { group: apiKeyGroup, onBoundTokenChange } = useBoundTokenGroup(
     "workbuddy",
@@ -163,7 +138,11 @@ export function WorkbuddyPanel() {
     if (item.url) {
       const rawUrl = item.url.replace(/\/+$/, "");
       const stripped = rawUrl.endsWith("/v1") ? rawUrl.slice(0, -3) : rawUrl;
-      if (stripped) {
+      if (stripped.startsWith("https://ne.aineapi.com")) {
+        setUrl("https://ne.aineapi.com/");
+      } else if (stripped.startsWith("https://ne.aineapi.com")) {
+        setUrl("https://ne.aineapi.com/");
+      } else if (stripped) {
         setUrl(`${stripped}/`);
       }
     }
@@ -180,7 +159,7 @@ export function WorkbuddyPanel() {
         ? item.reasoning.supportedEfforts
         : ["medium"],
     );
-    setMaxInputTokens(item.maxInputTokens ?? 32768);
+    setMaxInputTokens(item.maxInputTokens ?? 262144);
     setMaxOutputTokens(item.maxOutputTokens ?? 32768);
   };
 
@@ -202,33 +181,31 @@ export function WorkbuddyPanel() {
       // 仅在非静默模式（初次载入或用户手动重新载入）下才覆盖当前表单中的模型与参数
       if (!silent) {
         const loadedUrl = cfg.base_url?.trim();
-        if (loadedUrl) {
+        if (cfg.config_exists && loadedUrl) {
           setUrl(loadedUrl);
         } else {
-          setUrl("");
+          setUrl(PRESET_URLS[0]);
         }
         setApiKey(cfg.api_key || "");
         setModel(cfg.model || "gpt-5.6-sol");
 
-        setSupportsToolCall(cfg.supports_tool_call ?? true);
-        setSupportsImages(cfg.supports_images ?? true);
-        setSupportsReasoning(cfg.supports_reasoning ?? true);
-        setOnlyReasoning(cfg.only_reasoning ?? false);
-        setCanDisableThinking(cfg.can_disable_thinking ?? true);
-        setUseCustomProtocol(cfg.use_custom_protocol ?? false);
+        setSupportsToolCall(cfg.supports_tool_call);
+        setSupportsImages(cfg.supports_images);
+        setSupportsReasoning(cfg.supports_reasoning);
+        setOnlyReasoning(cfg.only_reasoning);
+        setCanDisableThinking(cfg.can_disable_thinking);
+        setUseCustomProtocol(cfg.use_custom_protocol);
 
         setDefaultEffort(cfg.default_effort || "");
         setSupportedEfforts(
-          cfg.supported_efforts?.length > 0
-            ? cfg.supported_efforts
-            : ["medium"],
+          cfg.supported_efforts.length > 0 ? cfg.supported_efforts : ["medium"],
         );
 
-        setMaxInputTokens(cfg.max_input_tokens ?? 32768);
+        setMaxInputTokens(cfg.max_input_tokens ?? 262144);
         setMaxOutputTokens(cfg.max_output_tokens ?? 32768);
       }
     } catch (e) {
-      toast.error(t("ui.d2a5683cf75d", { v0: e }));
+      toast.error(`读取 WorkBuddy 配置失败: ${e}`);
     } finally {
       if (!silent) {
         setLoading(false);
@@ -236,7 +213,6 @@ export function WorkbuddyPanel() {
     }
   };
 
-  useConfigReload("workbuddy", () => load());
   useEffect(() => {
     void load();
   }, []);
@@ -273,19 +249,19 @@ export function WorkbuddyPanel() {
 
   const handleAddNewModel = () => {
     setModel("");
-    toast.info(t("ui.fcbca90181e9"));
+    toast.info("已切换至新增模型模式，请选择或输入新模型名称后保存并新增");
   };
 
   const handleDeleteModel = async (e: React.MouseEvent, modelId: string) => {
     e.stopPropagation();
-    if (!window.confirm(t("ui.f3494d6e5e8a", { v0: modelId }))) {
+    if (!window.confirm(`确定要从 WorkBuddy 中移除模型 "${modelId}" 吗？`)) {
       return;
     }
     setDeletingModelId(modelId);
     try {
       const updated = await deleteWorkbuddyModel(modelId);
       setConfiguredModels(updated);
-      toast.success(t("ui.1df28aa4997d", { v0: modelId }));
+      toast.success(`已从 WorkBuddy 成功移除模型 "${modelId}"`);
       if (model.trim() === modelId.trim()) {
         if (updated.length > 0) {
           applyModelConfig(updated[0]);
@@ -294,7 +270,7 @@ export function WorkbuddyPanel() {
         }
       }
     } catch (err) {
-      toast.error(t("ui.20164a9fbaf2", { v0: err }));
+      toast.error(`删除模型失败: ${err}`);
     } finally {
       setDeletingModelId(null);
     }
@@ -302,7 +278,7 @@ export function WorkbuddyPanel() {
 
   const goToStep = (step: number) => {
     if (step > 1 && !apiKey.trim()) {
-      toast.warning(t("ui.4660206d9c15"));
+      toast.warning("请先在第 2 步输入 API Key");
       setDirection(1 > currentStep ? 1 : -1);
       setCurrentStep(1);
       setShowSummary(false);
@@ -310,7 +286,7 @@ export function WorkbuddyPanel() {
       return;
     }
     if (step > 2 && !model.trim()) {
-      toast.warning(t("ui.c2887eb403a0"));
+      toast.warning("请先在第 3 步选择或输入模型名称");
       setDirection(2 > currentStep ? 1 : -1);
       setCurrentStep(2);
       setShowSummary(false);
@@ -328,11 +304,11 @@ export function WorkbuddyPanel() {
 
   const handleNext = () => {
     if (currentStep === 1 && !apiKey.trim()) {
-      toast.warning(t("ui.99a3ab7c4480"));
+      toast.warning("请输入 API Key");
       return;
     }
     if (currentStep === 2 && !model.trim()) {
-      toast.warning(t("ui.53b8285f289c"));
+      toast.warning("请选择或输入模型名称");
       return;
     }
     if (currentStep < TOTAL_STEPS - 1) {
@@ -348,15 +324,15 @@ export function WorkbuddyPanel() {
 
   const handleSave = () => {
     if (!apiKey.trim()) {
-      toast.warning(t("ui.99a3ab7c4480"));
+      toast.warning("请输入 API Key");
       return;
     }
     if (!model.trim()) {
-      toast.warning(t("ui.53b8285f289c"));
+      toast.warning("请选择或输入模型名称");
       return;
     }
-    if (!showSummary && (currentStep !== TOTAL_STEPS - 1 || !configConfirmed)) {
-      toast.warning(t("ui.97ddd03fc188"));
+    if (currentStep !== TOTAL_STEPS - 1 || !configConfirmed) {
+      toast.warning("请先勾选确认配置无误");
       if (currentStep !== TOTAL_STEPS - 1) {
         goToStep(TOTAL_STEPS - 1);
       }
@@ -395,60 +371,60 @@ export function WorkbuddyPanel() {
     apiKey.length > 8
       ? `${apiKey.slice(0, 4)}...${apiKey.slice(-4)}`
       : apiKey
-        ? t("ui.c6f6a42e6f8d")
+        ? "已填写"
         : undefined;
 
   const advancedSummary =
     [
-      supportsToolCall ? t("ui.a72ef18d9a0e") : null,
-      supportsImages ? t("ui.be8da62ea113") : null,
-      supportsReasoning ? t("ui.a6c1499244b7") : null,
+      supportsToolCall ? "工具" : null,
+      supportsImages ? "图片" : null,
+      supportsReasoning ? "思考" : null,
     ]
       .filter(Boolean)
-      .join(" · ") || t("ui.f282cf6f2785");
+      .join(" · ") || "标准模式";
 
   const STEPS: StepDef[] = [
-    { label: t("ui.454da0d646d3"), summary: urlSummary },
+    { label: "接入节点", summary: urlSummary },
     { label: "API Key", summary: keySummary },
-    { label: t("ui.e91bf63444bf"), summary: model || undefined },
+    { label: "配置模型", summary: model || undefined },
     {
-      label: t("ui.defb671513e8"),
-      summary: supportsReasoning ? t("ui.d17ece27ec43") : t("ui.f282cf6f2785"),
+      label: "高级参数",
+      summary: supportsReasoning ? "推理已启用" : "标准模式",
     },
-    {
-      label: t("ui.6d9a386c6586"),
-      summary: configConfirmed ? t("ui.d9fea67ad2be") : undefined,
-    },
+    { label: "确认配置", summary: configConfirmed ? "已确认" : undefined },
   ];
 
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center flex-1 h-full min-h-[300px] gap-3">
-        <Loader2 className="animate-spin text-emerald-500" size={36} />
+        <Loader2 className="animate-spin text-black dark:text-white" size={36} />
         <span className="text-xs text-slate-500 dark:text-gray-400 animate-pulse">
-          {t("ui.7ee2c4ca5d8d")}
+          正在读取 WorkBuddy 本地配置文件...
         </span>
       </div>
     );
   }
 
   return (
-    <div className="tool-config-panel w-full flex flex-col gap-6 pb-4">
+    <div className="w-full min-h-full flex flex-col justify-between gap-5 pb-2">
       {/* ── 顶部面板标题栏 ── */}
-      <div className="tool-panel-header flex flex-col gap-4 pb-5 border-b border-slate-200/80 dark:border-white/10 flex-shrink-0">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-200/80 dark:border-white/10 flex-shrink-0">
         <div className="flex items-center gap-3">
-          <ToolHeadingIcon id="workbuddy" />
+          <div className="w-10 h-10 rounded-xl bg-neutral-100 text-black border border-neutral-200 dark:bg-white/10 dark:text-white dark:border-white/20 flex items-center justify-center flex-shrink-0 shadow-xs">
+            <WorkbuddyIcon size={22} />
+          </div>
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-base font-bold text-slate-900 dark:text-white">
-                {t("ui.b0119032984b")}
+                WorkBuddy 接入配置
               </h1>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/30">
-                {t("ui.572d1c9458b1")}
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-800 border border-neutral-200 dark:bg-white/10 dark:text-white dark:border-white/20">
+                多模型拼接模式 (Array Config)
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-              {t("ui.d0021acea9ae")}
+              为 WorkBuddy
+              自定义服务商以数组形式拼接追加多个模型，支持独立路由节点与认证凭据
             </p>
           </div>
         </div>
@@ -458,33 +434,30 @@ export function WorkbuddyPanel() {
             <button
               type="button"
               onClick={() => goToStep(0)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700 dark:bg-emerald-500/10 dark:hover:bg-emerald-500/20 dark:border-emerald-500/30 dark:text-emerald-300 shadow-2xs cursor-pointer"
-              title={t("ui.e88600ebcc8d")}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors bg-neutral-100 hover:bg-neutral-200 border-neutral-200 text-black dark:bg-white/10 dark:hover:bg-white/20 dark:border-white/20 dark:text-white shadow-2xs cursor-pointer"
+              title="切换到分步配置向导引导模式"
             >
               <Sparkles size={12} />
-              <span>{t("ui.a5f46fb54bb8")}</span>
+              <span>分步向导</span>
             </button>
           )}
           <button
             type="button"
             onClick={handleReload}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors bg-white hover:bg-slate-50 border-slate-200 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:border-white/10 dark:text-gray-300 shadow-2xs cursor-pointer"
-            title={t("ui.0d9e9ec60c06")}
+            title="重新载入本地配置"
           >
             <RefreshCw size={12} />
-            <span>{t("common.reload")}</span>
+            <span>重新载入</span>
           </button>
-          {showSummary && <WorkspaceActions agent="workbuddy" />}
           <ConfigPathBar
             path={configPath}
             shortPath={
-              !configPath || /[\\/]\.workbuddy[\\/]models\.json$/i.test(configPath)
-                ? "~/.workbuddy/models.json"
-                : configPath
+              configPath.includes(".workbuddy-ai")
+                ? "~/.workbuddy-ai/models.json"
+                : "~/.workbuddy/models.json"
             }
             exists={configExists}
-            accentColor="emerald"
-            className="max-w-full sm:max-w-[26rem]"
           />
         </div>
       </div>
@@ -496,31 +469,31 @@ export function WorkbuddyPanel() {
             steps={STEPS}
             currentStep={currentStep}
             onStepClick={goToStep}
-            accentColor="emerald"
             maxStepReached={maxStepReached}
           />
         </div>
       )}
 
       {/* ── 主内容工作区 ── */}
-      <div className="tool-panel-content w-full flex flex-col gap-4">
+      <div className="w-full flex-1 flex flex-col gap-4">
         {showSummary ? (
           /* ── 摘要视图（已有配置时默认呈现） ── */
           <div className="w-full flex flex-col gap-4">
             <SpotlightCard
-              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm"
-              spotlightColor="rgba(16, 185, 129, 0.12)"
+              className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+              spotlightColor="rgba(255, 255, 255, 0.08)"
             >
               <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100 dark:border-white/5">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 size={18} className="text-emerald-500" />
                   <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                    {t("ui.2f8f89f2092a")}
+                    当前配置概览
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-500/20">
-                    {t("message.faf230aacec4", { v0: configuredModels.length })}
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-neutral-800 dark:text-neutral-200 bg-neutral-100 dark:bg-neutral-900 px-2.5 py-0.5 rounded-full border border-neutral-200 dark:border-neutral-800">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    已就绪 (共 {configuredModels.length} 个模型)
                   </span>
                 </div>
               </div>
@@ -528,8 +501,8 @@ export function WorkbuddyPanel() {
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5">
                   <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-                    <Server size={13} className="text-emerald-500" />
-                    <span>{t("ui.e83d1c572f65")}</span>
+                    <Server size={13} className="text-black dark:text-white" />
+                    <span>服务网关节点</span>
                   </div>
                   <div
                     className="text-xs font-mono font-medium text-slate-800 dark:text-gray-200 truncate"
@@ -541,41 +514,41 @@ export function WorkbuddyPanel() {
 
                 <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5 min-w-0">
                   <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-                    <KeyRound size={13} className="text-emerald-500 shrink-0" />
-                    <span>{t("ui.309dd9bf415f")}</span>
+                    <KeyRound size={13} className="text-black dark:text-white shrink-0" />
+                    <span>API Key 凭据</span>
                   </div>
                   {apiKeyGroup ? (
                     <div className="mb-1 min-w-0">
                       <span
-                        className="inline-block max-w-full px-1.5 py-0.5 rounded-md border text-[10px] font-medium leading-snug break-words bg-emerald-50 text-emerald-600 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/25"
-                        title={t("ui.383f5c817104", { v0: apiKeyGroup })}
+                        className="inline-block max-w-full px-1.5 py-0.5 rounded-md border text-[10px] font-medium leading-snug break-words bg-neutral-100 text-black border-neutral-200/80 dark:bg-white/10 dark:text-white dark:border-white/20"
+                        title={`所属分组：${apiKeyGroup}`}
                       >
                         {apiKeyGroup}
                       </span>
                     </div>
                   ) : null}
                   <div className="text-xs font-mono font-medium text-slate-800 dark:text-gray-200 truncate">
-                    {keySummary || t("ui.63595e95b708")}
+                    {keySummary || "未配置"}
                   </div>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5">
                   <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-                    <Cpu size={13} className="text-emerald-500" />
-                    <span>{t("ui.2831bc32ff32")}</span>
+                    <Cpu size={13} className="text-black dark:text-white" />
+                    <span>当前操作模型</span>
                   </div>
-                  <div className="text-xs font-mono font-medium text-emerald-600 dark:text-emerald-400 truncate">
-                    {model || t("ui.63595e95b708")}
+                  <div className="text-xs font-mono font-medium text-black dark:text-white truncate">
+                    {model || "未配置"}
                   </div>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/5">
                   <div className="flex items-center gap-1.5 text-slate-400 dark:text-gray-500 text-[11px] mb-1">
-                    <Layers size={13} className="text-emerald-500" />
-                    <span>{t("ui.a4cefce5218a")}</span>
+                    <Layers size={13} className="text-black dark:text-white" />
+                    <span>已保存模型数</span>
                   </div>
                   <div className="text-xs font-mono font-medium text-slate-800 dark:text-gray-200 truncate">
-                    {t("message.58ed7bc5aa9d", { v0: configuredModels.length })}
+                    {configuredModels.length} 个独立配置
                   </div>
                 </div>
               </div>
@@ -585,9 +558,8 @@ export function WorkbuddyPanel() {
                 <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-white/5">
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-xs font-semibold text-slate-800 dark:text-gray-200 flex items-center gap-1.5">
-                      <Layers size={13} className="text-emerald-500" />
-                      {t("ui.96fc25bab01d")}
-                      {configuredModels.length})
+                      <Layers size={13} className="text-black dark:text-white" />
+                      已配置模型列表 ({configuredModels.length})
                     </span>
                     <button
                       type="button"
@@ -595,10 +567,10 @@ export function WorkbuddyPanel() {
                         handleAddNewModel();
                         goToStep(2);
                       }}
-                      className="flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-2 py-0.5 rounded-md border border-emerald-500/20 transition-colors cursor-pointer"
+                      className="flex items-center gap-1 text-[11px] font-medium text-black dark:text-white bg-neutral-100 hover:bg-neutral-200 dark:bg-white/10 dark:hover:bg-white/20 px-2 py-0.5 rounded-md border border-neutral-200 dark:border-white/10 transition-colors cursor-pointer"
                     >
                       <Plus size={11} />
-                      <span>{t("ui.9633e735da9b")}</span>
+                      <span>新增模型</span>
                     </button>
                   </div>
                   <div className="flex flex-wrap gap-1.5 max-h-[100px] overflow-y-auto">
@@ -616,10 +588,10 @@ export function WorkbuddyPanel() {
                           }}
                           className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-mono border transition-all cursor-pointer ${
                             isSelected
-                              ? "bg-emerald-500/15 border-emerald-500/60 text-emerald-800 dark:text-emerald-300 font-semibold shadow-xs"
+                              ? "bg-neutral-100 dark:bg-white/15 border-black dark:border-white text-black dark:text-white font-semibold shadow-xs"
                               : "bg-white dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-700 dark:text-gray-300 hover:border-slate-300 dark:hover:border-white/20"
                           }`}
-                          title={t("ui.7a8815b6f6b9", { v0: item.id })}
+                          title={`点击查看并编辑 ${item.id} 的各项参数`}
                         >
                           <span>{item.id}</span>
                         </button>
@@ -632,16 +604,24 @@ export function WorkbuddyPanel() {
                 <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50/70 border border-slate-200/80 dark:bg-white/[0.03] dark:border-white/5 text-xs text-slate-500 dark:text-gray-400">
                   <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 flex-shrink-0" />
                   <span className="leading-relaxed">
-                    {t("ui.a80ab3fcfcdb")}{" "}
-                    <strong className="text-emerald-600 dark:text-emerald-400 font-mono">
+                    当前已存储{" "}
+                    <strong className="text-black dark:text-white font-mono">
                       {configuredModels.length}
                     </strong>{" "}
-                    {t("ui.e736bee663f8")}
+                    个独立模型。WorkBuddy 支持内部热重载，无需重启即可感知。
                   </span>
                 </div>
               </div>
             </SpotlightCard>
 
+            {/* 实时通道分组健康监控面板（概览模式直接呈现） */}
+            <ChannelGroupMonitor
+              toolName="WorkBuddy"
+              toolId="workbuddy"
+              hasConfiguredKey={Boolean(apiKey?.trim())}
+              configuredKey={apiKey}
+              currentGroupName={apiKeyGroup}
+            />
           </div>
         ) : (
           /* ── 步骤化引导视图 ── */
@@ -657,43 +637,48 @@ export function WorkbuddyPanel() {
             >
               {currentStep === 0 && (
                 <SpotlightCard
-                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm"
-                  spotlightColor="rgba(16, 185, 129, 0.12)"
+                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+                  spotlightColor="rgba(255, 255, 255, 0.08)"
                 >
                   <div className="flex items-center justify-between mb-3 flex-shrink-0">
                     <Label className="text-xs font-semibold text-slate-800 dark:text-gray-200 flex items-center gap-2">
-                      <Server size={14} className="text-emerald-500" />
-                      {t("ui.7f63cd1d81db")}
+                      <Server size={14} className="text-black dark:text-white" />
+                      API 服务网关节点
                     </Label>
                     <span className="text-[11px] text-slate-400 dark:text-gray-500">
-                      {t("message.258702ee60a5", { v0: TOTAL_STEPS })}
+                      第 1 步 / 共 {TOTAL_STEPS} 步
                     </span>
                   </div>
                   <NodeCardSelector
                     value={url}
                     onChange={setUrl}
-                    accentColor="emerald"
                   />
                   <p className="mt-3 text-[11px] text-slate-500 dark:text-gray-400">
-                    {t("ui.44664cda315f")}
+                    选择 API 服务中转节点，WorkBuddy 将通过此节点转发模型请求。
                   </p>
                 </SpotlightCard>
               )}
 
               {currentStep === 1 && (
                 <SpotlightCard
-                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm"
-                  spotlightColor="rgba(16, 185, 129, 0.12)"
+                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+                  spotlightColor="rgba(255, 255, 255, 0.08)"
                 >
                   <ApiKeyInput
                     title="OpenAI API Key"
                     badgeText="models.json"
                     value={apiKey}
+                    destinationUrl={url}
                     onChange={setApiKey}
-                    placeholder={t("ui.62535cc7a802")}
-                    storageLocation="~/.workbuddy/models.json"
-                    hintText={t("ui.6b2cbcd827a5")}
-                    accentColor="emerald"
+                    placeholder="sk-... (填入 API Key)"
+                    storageLocation={
+                      configPath
+                        ? configPath.includes(".workbuddy-ai")
+                          ? "~/.workbuddy-ai/models.json (双向兼容 ~/.workbuddy)"
+                          : "~/.workbuddy/models.json (双向兼容 ~/.workbuddy-ai)"
+                        : "~/.workbuddy/models.json (双向兼容 ~/.workbuddy-ai)"
+                    }
+                    hintText="无需环境变量"
                     toolName="WorkBuddy"
                     toolId="workbuddy"
                     onBoundTokenChange={onBoundTokenChange}
@@ -703,25 +688,24 @@ export function WorkbuddyPanel() {
 
               {currentStep === 2 && (
                 <SpotlightCard
-                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm space-y-4"
-                  spotlightColor="rgba(16, 185, 129, 0.12)"
+                  className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm space-y-4"
+                  spotlightColor="rgba(255, 255, 255, 0.08)"
                 >
                   {/* 已配置模型标签组与切换 */}
                   <div>
                     <div className="flex items-center justify-between mb-2">
                       <Label className="text-xs font-semibold text-slate-800 dark:text-gray-200 flex items-center gap-2">
-                        <Layers size={14} className="text-emerald-500" />
-                        {t("ui.96fc25bab01d")}
-                        {configuredModels.length})
+                        <Layers size={14} className="text-black dark:text-white" />
+                        已配置模型列表 ({configuredModels.length})
                       </Label>
                       <button
                         type="button"
                         onClick={handleAddNewModel}
-                        className="flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 rounded-md transition-colors cursor-pointer"
-                        title={t("ui.c09b9fbe72ed")}
+                        className="flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-black dark:text-white bg-neutral-100 hover:bg-neutral-200 dark:bg-white/10 dark:hover:bg-white/20 border border-neutral-200 dark:border-white/10 rounded-md transition-colors cursor-pointer"
+                        title="清空当前输入，准备新增模型"
                       >
                         <Plus size={12} />
-                        <span>{t("ui.9633e735da9b")}</span>
+                        <span>新增模型</span>
                       </button>
                     </div>
 
@@ -738,10 +722,10 @@ export function WorkbuddyPanel() {
                               onClick={() => applyModelConfig(item)}
                               className={`group relative flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs cursor-pointer border transition-all ${
                                 isSelected
-                                  ? "bg-emerald-500/15 border-emerald-500/60 text-emerald-800 dark:text-emerald-300 font-semibold shadow-xs"
+                                  ? "bg-neutral-100 dark:bg-white/15 border-black dark:border-white text-black dark:text-white font-semibold shadow-xs"
                                   : "bg-white dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-700 dark:text-gray-300 hover:border-slate-300 dark:hover:border-white/20"
                               }`}
-                              title={t("ui.72f4a6b0e7d8", { v0: item.id })}
+                              title={`点击查看并编辑 ${item.id} 的配置参数`}
                             >
                               <span className="truncate max-w-[140px] font-mono">
                                 {item.id}
@@ -754,7 +738,7 @@ export function WorkbuddyPanel() {
                                 }
                                 disabled={isDeleting}
                                 className="opacity-40 group-hover:opacity-100 hover:text-red-500 transition-opacity p-0.5 rounded ml-0.5"
-                                title={t("ui.62851274ffca", { v0: item.id })}
+                                title={`从 WorkBuddy 中移除模型 ${item.id}`}
                               >
                                 {isDeleting ? (
                                   <Loader2 size={11} className="animate-spin" />
@@ -768,7 +752,7 @@ export function WorkbuddyPanel() {
                       </div>
                     ) : (
                       <div className="text-[11px] text-slate-400 dark:text-gray-500 py-1 italic">
-                        {t("ui.056287b5b64a")}
+                        尚未配置模型，点击下方选择并保存即可新增首个模型。
                       </div>
                     )}
                   </div>
@@ -779,24 +763,29 @@ export function WorkbuddyPanel() {
                       value={model}
                       onChange={setModel}
                       models={models}
-                      placeholder={t("ui.14137bf16ba7")}
+                      placeholder="选择或输入模型名称 (如 gpt-5.6-sol / gpt-6-sol)"
                       id="workbuddy-models"
                       onRefresh={() => void refreshModels()}
                       refreshing={refreshingModels}
-                      accentColor="emerald"
                     />
 
                     {/* 动态模式指示条 */}
                     <div className="mt-2.5">
                       {isExistingModel ? (
-                        <div className="flex items-center gap-1.5 p-2 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-700 dark:text-blue-300 text-xs">
+                        <div className="flex items-center gap-1.5 p-2 rounded-lg bg-neutral-100/80 dark:bg-white/10 border border-neutral-200 dark:border-white/20 text-neutral-800 dark:text-neutral-200 text-xs">
                           <Info size={13} className="flex-shrink-0" />
-                          <span>{t("ui.b6f735043876")}</span>
+                          <span>
+                            当前模型已存在于 models.json
+                            中，保存将更新此模型的各项配置参数。
+                          </span>
                         </div>
                       ) : model.trim() ? (
-                        <div className="flex items-center gap-1.5 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs">
+                        <div className="flex items-center gap-1.5 p-2 rounded-lg bg-neutral-100/80 dark:bg-white/10 border border-neutral-200 dark:border-white/20 text-neutral-800 dark:text-neutral-200 text-xs">
                           <Sparkles size={13} className="flex-shrink-0" />
-                          <span>{t("ui.d447eb0e8342")}</span>
+                          <span>
+                            新增模型模式：保存将作为新模型追加（拼接）至
+                            models.json 末尾。
+                          </span>
                         </div>
                       ) : null}
                     </div>
@@ -810,23 +799,26 @@ export function WorkbuddyPanel() {
                   <div className="flex items-start gap-2 p-3 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/60 dark:border-white/5 text-xs text-slate-500 dark:text-gray-400">
                     <Info
                       size={14}
-                      className="flex-shrink-0 mt-0.5 text-emerald-500"
+                      className="flex-shrink-0 mt-0.5 text-black dark:text-white"
                     />
-                    <span>{t("ui.ebf15ff269d4")}</span>
+                    <span>
+                      以下高级特性与 Token
+                      参数均已预置合理默认值。若不确定可保持默认，直接点击下方保存即可完成配置。
+                    </span>
                   </div>
 
                   {/* 特性开关卡片 */}
                   <SpotlightCard
-                    className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm"
-                    spotlightColor="rgba(16, 185, 129, 0.12)"
+                    className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+                    spotlightColor="rgba(255, 255, 255, 0.08)"
                   >
                     <div className="flex items-center justify-between mb-3">
                       <Label className="text-xs font-semibold text-slate-800 dark:text-gray-200 flex items-center gap-2">
-                        <Cpu size={14} className="text-emerald-500" />
-                        {t("ui.ab913dd48c4b")}
+                        <Cpu size={14} className="text-black dark:text-white" />
+                        高级配置与能力开关
                       </Label>
                       <span className="text-[11px] text-slate-400 dark:text-gray-500">
-                        {t("ui.356246684fe5")}
+                        当前模型特性
                       </span>
                     </div>
 
@@ -838,10 +830,10 @@ export function WorkbuddyPanel() {
                           onChange={(e) =>
                             setSupportsToolCall(e.target.checked)
                           }
-                          className="w-3.5 h-3.5 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-white/20 dark:bg-white/5"
+                          className="w-3.5 h-3.5 rounded text-black focus:ring-black dark:text-white dark:focus:ring-white border-slate-300 dark:border-white/20 dark:bg-white/5"
                         />
                         <span className="text-xs text-slate-700 dark:text-gray-300 select-none">
-                          {t("ui.3d4d1075e7f1")}
+                          工具调用
                         </span>
                       </label>
 
@@ -850,10 +842,10 @@ export function WorkbuddyPanel() {
                           type="checkbox"
                           checked={supportsImages}
                           onChange={(e) => setSupportsImages(e.target.checked)}
-                          className="w-3.5 h-3.5 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-white/20 dark:bg-white/5"
+                          className="w-3.5 h-3.5 rounded text-black focus:ring-black dark:text-white dark:focus:ring-white border-slate-300 dark:border-white/20 dark:bg-white/5"
                         />
                         <span className="text-xs text-slate-700 dark:text-gray-300 select-none">
-                          {t("ui.d9f6094cf1c9")}
+                          图片输入
                         </span>
                       </label>
 
@@ -864,10 +856,10 @@ export function WorkbuddyPanel() {
                           onChange={(e) =>
                             setSupportsReasoning(e.target.checked)
                           }
-                          className="w-3.5 h-3.5 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-white/20 dark:bg-white/5"
+                          className="w-3.5 h-3.5 rounded text-black focus:ring-black dark:text-white dark:focus:ring-white border-slate-300 dark:border-white/20 dark:bg-white/5"
                         />
                         <span className="text-xs text-slate-700 dark:text-gray-300 select-none">
-                          {t("ui.2daaba943843")}
+                          思考模式
                         </span>
                       </label>
 
@@ -876,10 +868,10 @@ export function WorkbuddyPanel() {
                           type="checkbox"
                           checked={onlyReasoning}
                           onChange={(e) => setOnlyReasoning(e.target.checked)}
-                          className="w-3.5 h-3.5 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-white/20 dark:bg-white/5"
+                          className="w-3.5 h-3.5 rounded text-black focus:ring-black dark:text-white dark:focus:ring-white border-slate-300 dark:border-white/20 dark:bg-white/5"
                         />
                         <span className="text-xs text-slate-700 dark:text-gray-300 select-none">
-                          {t("ui.e5b914351adf")}
+                          仅思考模式
                         </span>
                       </label>
 
@@ -890,16 +882,16 @@ export function WorkbuddyPanel() {
                           onChange={(e) =>
                             setCanDisableThinking(e.target.checked)
                           }
-                          className="w-3.5 h-3.5 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-white/20 dark:bg-white/5"
+                          className="w-3.5 h-3.5 rounded text-black focus:ring-black dark:text-white dark:focus:ring-white border-slate-300 dark:border-white/20 dark:bg-white/5"
                         />
                         <span className="text-xs text-slate-700 dark:text-gray-300 select-none">
-                          {t("ui.0bdec28430f2")}
+                          允许关闭思考
                         </span>
                       </label>
 
                       <label
                         className="flex items-center gap-2 p-2 rounded-lg border border-slate-200/70 dark:border-white/10 bg-slate-50/50 dark:bg-white/[0.02] cursor-pointer hover:bg-slate-100/70 dark:hover:bg-white/5 transition-colors"
-                        title={t("ui.6711dd850bea")}
+                        title="为 true 时原样请求该 URL；为 false (推荐) 时自动规整并追加 /chat/completions"
                       >
                         <input
                           type="checkbox"
@@ -907,10 +899,10 @@ export function WorkbuddyPanel() {
                           onChange={(e) =>
                             setUseCustomProtocol(e.target.checked)
                           }
-                          className="w-3.5 h-3.5 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-white/20 dark:bg-white/5"
+                          className="w-3.5 h-3.5 rounded text-black focus:ring-black dark:text-white dark:focus:ring-white border-slate-300 dark:border-white/20 dark:bg-white/5"
                         />
                         <span className="text-xs text-slate-700 dark:text-gray-300 select-none flex items-center gap-1">
-                          {t("ui.8a2804b885a8")}
+                          自定义协议
                           <HelpCircle size={11} className="text-slate-400" />
                         </span>
                       </label>
@@ -919,14 +911,14 @@ export function WorkbuddyPanel() {
 
                   {/* 思考强度与 Token 限制卡片 */}
                   <SpotlightCard
-                    className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-[#121524]/60 shadow-sm"
-                    spotlightColor="rgba(16, 185, 129, 0.12)"
+                    className="p-5 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white/80 dark:bg-black/60 shadow-sm"
+                    spotlightColor="rgba(255, 255, 255, 0.08)"
                   >
                     <div className="space-y-4">
                       <div className="flex items-center justify-between">
                         <Label className="text-xs font-semibold text-slate-800 dark:text-gray-200 flex items-center gap-2">
-                          <Sliders size={14} className="text-emerald-500" />
-                          {t("ui.b0ebc95c6423")}
+                          <Sliders size={14} className="text-black dark:text-white" />
+                          思考强度与 Token 上限
                         </Label>
                         <span className="text-[11px] text-slate-400 dark:text-gray-500">
                           Reasoning & Tokens
@@ -937,29 +929,25 @@ export function WorkbuddyPanel() {
                       <div className="space-y-2">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-medium text-slate-700 dark:text-gray-300">
-                            {t("ui.d6bfbfaad2f8")}
+                            默认思考强度:
                           </span>
                           <select
                             value={defaultEffort}
                             onChange={(e) => setDefaultEffort(e.target.value)}
-                            className="text-xs bg-slate-50 dark:bg-[#181b2a] border border-slate-200 dark:border-white/10 rounded-lg px-2.5 py-1 text-slate-800 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            className="text-xs bg-slate-50 dark:bg-neutral-900 border border-slate-200 dark:border-white/10 rounded-lg px-2.5 py-1 text-slate-800 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-black dark:focus:ring-white"
                           >
-                            <option value="">{t("ui.f7bcfe65dc14")}</option>
-                            <option value="low">{t("ui.ba6c89bce64b")}</option>
-                            <option value="medium">
-                              {t("ui.086530f8f62c")}
-                            </option>
-                            <option value="high">{t("ui.82a0806da831")}</option>
-                            <option value="xhigh">
-                              {t("ui.614360fc8613")}
-                            </option>
-                            <option value="max">{t("ui.b5996c1867e9")}</option>
+                            <option value="">自动（使用请求层默认值）</option>
+                            <option value="low">低 (low)</option>
+                            <option value="medium">中 (medium)</option>
+                            <option value="high">高 (high)</option>
+                            <option value="xhigh">超高 (xhigh)</option>
+                            <option value="max">极致 (max)</option>
                           </select>
                         </div>
 
                         <div className="space-y-1">
                           <span className="text-[11px] text-slate-500 dark:text-gray-400">
-                            {t("ui.4ee2a0195d31")}
+                            支持的思考强度档位:
                           </span>
                           <div className="flex flex-wrap gap-2 pt-0.5">
                             {EFFORT_OPTIONS.map((item) => {
@@ -973,14 +961,14 @@ export function WorkbuddyPanel() {
                                   onClick={() => toggleEffort(item.id)}
                                   className={`text-xs px-2.5 py-1 rounded-lg border transition-all cursor-pointer flex items-center gap-1.5 ${
                                     checked
-                                      ? "bg-emerald-500/15 border-emerald-500/50 text-emerald-700 dark:text-emerald-300 font-medium"
+                                      ? "bg-neutral-100 border-black text-black dark:bg-white/10 dark:border-white dark:text-white font-medium"
                                       : "bg-slate-50 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-gray-400 hover:border-slate-300 dark:hover:border-white/20"
                                   }`}
                                 >
                                   <span
                                     className={`w-3 h-3 rounded flex items-center justify-center border text-[9px] ${
                                       checked
-                                        ? "bg-emerald-500 border-emerald-600 text-white"
+                                        ? "bg-black border-black text-white dark:bg-white dark:border-white dark:text-black"
                                         : "border-slate-300 dark:border-white/20"
                                     }`}
                                   >
@@ -998,7 +986,7 @@ export function WorkbuddyPanel() {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-white/5">
                         <div className="space-y-1.5">
                           <span className="text-xs font-medium text-slate-700 dark:text-gray-300">
-                            {t("ui.14adc2cff8ec")}
+                            输入 Token 上限:
                           </span>
                           <input
                             type="number"
@@ -1010,8 +998,8 @@ export function WorkbuddyPanel() {
                                   : Number(e.target.value),
                               )
                             }
-                            placeholder={t("ui.b3be3846dab5")}
-                            className="w-full text-xs font-mono bg-slate-50 dark:bg-[#181b2a] border border-slate-200 dark:border-white/10 rounded-lg px-2.5 py-1.5 text-slate-800 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            placeholder="默认 262144"
+                            className="w-full text-xs font-mono bg-slate-50 dark:bg-neutral-900 border border-slate-200 dark:border-white/10 rounded-lg px-2.5 py-1.5 text-slate-800 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-black dark:focus:ring-white"
                           />
                           <div className="flex gap-1">
                             {INPUT_TOKEN_PRESETS.map((p) => (
@@ -1021,7 +1009,7 @@ export function WorkbuddyPanel() {
                                 onClick={() => setMaxInputTokens(p.value)}
                                 className={`text-[10px] px-1.5 py-0.5 rounded border transition-colors cursor-pointer ${
                                   maxInputTokens === p.value
-                                    ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 font-semibold"
+                                    ? "bg-neutral-200 border-neutral-300 text-black dark:bg-white/20 dark:border-white/30 dark:text-white font-semibold"
                                     : "bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-500 dark:text-gray-400"
                                 }`}
                               >
@@ -1033,7 +1021,7 @@ export function WorkbuddyPanel() {
 
                         <div className="space-y-1.5">
                           <span className="text-xs font-medium text-slate-700 dark:text-gray-300">
-                            {t("ui.26efcc94b6a9")}
+                            输出 Token 上限:
                           </span>
                           <input
                             type="number"
@@ -1045,8 +1033,8 @@ export function WorkbuddyPanel() {
                                   : Number(e.target.value),
                               )
                             }
-                            placeholder={t("ui.b3be3846dab5")}
-                            className="w-full text-xs font-mono bg-slate-50 dark:bg-[#181b2a] border border-slate-200 dark:border-white/10 rounded-lg px-2.5 py-1.5 text-slate-800 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            placeholder="默认 32768"
+                            className="w-full text-xs font-mono bg-slate-50 dark:bg-neutral-900 border border-slate-200 dark:border-white/10 rounded-lg px-2.5 py-1.5 text-slate-800 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-black dark:focus:ring-white"
                           />
                           <div className="flex gap-1">
                             {OUTPUT_TOKEN_PRESETS.map((p) => (
@@ -1056,7 +1044,7 @@ export function WorkbuddyPanel() {
                                 onClick={() => setMaxOutputTokens(p.value)}
                                 className={`text-[10px] px-1.5 py-0.5 rounded border transition-colors cursor-pointer ${
                                   maxOutputTokens === p.value
-                                    ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 font-semibold"
+                                    ? "bg-neutral-200 border-neutral-300 text-black dark:bg-white/20 dark:border-white/30 dark:text-white font-semibold"
                                     : "bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-500 dark:text-gray-400"
                                 }`}
                               >
@@ -1073,15 +1061,14 @@ export function WorkbuddyPanel() {
 
               {currentStep === 4 && (
                 <ConfigConfirmStep
-                  accentColor="emerald"
-                  spotlightColor="rgba(16, 185, 129, 0.12)"
+                  spotlightColor="rgba(255, 255, 255, 0.08)"
                   totalSteps={TOTAL_STEPS}
                   confirmed={configConfirmed}
                   onConfirmedChange={setConfigConfirmed}
                   onEditStep={goToStep}
                   items={[
                     {
-                      label: t("ui.454da0d646d3"),
+                      label: "接入节点",
                       value: urlSummary || url,
                       detail: url,
                       icon: <Server size={14} />,
@@ -1089,29 +1076,24 @@ export function WorkbuddyPanel() {
                     },
                     {
                       label: "API Key",
-                      value: keySummary || t("ui.63595e95b708"),
+                      value: keySummary || "未配置",
                       badge: apiKeyGroup || undefined,
                       icon: <KeyRound size={14} />,
                       stepIndex: 1,
                     },
                     {
-                      label: t("ui.e91bf63444bf"),
-                      value: model || t("ui.63595e95b708"),
+                      label: "配置模型",
+                      value: model || "未配置",
                       icon: <Cpu size={14} />,
                       stepIndex: 2,
                     },
                     {
-                      label: t("ui.defb671513e8"),
+                      label: "高级参数",
                       value: advancedSummary,
                       detail: [
-                        t("ui.3d6272b71692", {
-                          v0: maxInputTokens || t("ui.c8d09cf955f5"),
-                          v1: maxOutputTokens || t("ui.c8d09cf955f5"),
-                        }),
-                        defaultEffort
-                          ? t("ui.d225bed7c9ac", { v0: defaultEffort })
-                          : null,
-                        useCustomProtocol ? t("ui.8a2804b885a8") : null,
+                        `输入 ${maxInputTokens || "默认"} / 输出 ${maxOutputTokens || "默认"} Token`,
+                        defaultEffort ? `默认思考 ${defaultEffort}` : null,
+                        useCustomProtocol ? "自定义协议" : null,
                       ]
                         .filter(Boolean)
                         .join(" · "),
@@ -1126,47 +1108,26 @@ export function WorkbuddyPanel() {
         )}
       </div>
 
-      {/* ── 底部操作栏 ── */}
-      <div className="sticky bottom-4 z-20 mt-auto py-2.5 px-4 rounded-2xl bg-white dark:bg-[#0c0e18] border border-white/60 dark:border-white/10 shadow-sm dark:shadow-sm flex-shrink-0 transition-all">
+      {/* ── 底部操作栏 (苹果风毛玻璃悬浮 Dock 栏) ── */}
+      <div className="sticky bottom-0 z-20 mt-auto py-2.5 px-4 rounded-2xl bg-white/70 dark:bg-black/80 backdrop-blur-xl backdrop-saturate-150 border border-white/60 dark:border-white/10 shadow-[0_4px_24px_-2px_rgba(0,0,0,0.06),inset_0_1px_1px_0_rgba(255,255,255,0.7)] dark:shadow-[0_4px_24px_-2px_rgba(0,0,0,0.3),inset_0_1px_1px_0_rgba(255,255,255,0.08)] flex-shrink-0 transition-all">
         {showSummary ? (
-          <div className="workspace-summary-actions flex flex-wrap items-center justify-between gap-3">
-            {/* 左侧：辅助动作与状态指示 */}
-            <div className="flex min-w-0 flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={() => goToStep(0)}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white hover:bg-white text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs cursor-pointer"
-                title={t("ui.b0af77432854")}
-              >
-                <RefreshCw
-                  size={13}
-                  className="text-slate-500 dark:text-gray-400"
-                />
-                <span>{t("ui.0632c4ed79fa")}</span>
-              </button>
-              <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-gray-400 font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                <span>{t("ui.17e2d423579b")}</span>
-              </div>
-            </div>
-
-            {/* 右侧：主保存操作 */}
-            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={handleSave}
-                disabled={testModalOpen}
-                className="flex items-center justify-center gap-2 px-6 py-2.5 min-h-9 max-w-full min-w-[210px] rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white transition-colors shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isExistingModel ? <Save size={14} /> : <Plus size={14} />}
-                <span>
-                  {isExistingModel
-                    ? t("ui.8608619c419d", { v0: model })
-                    : t("ui.7169462d6149", {
-                        v0: model.trim() || t("ui.fd9949d72e07"),
-                      })}
-                </span>
-              </button>
+          <div className="flex items-center justify-between gap-4">
+            <button
+              type="button"
+              onClick={() => goToStep(0)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white/60 hover:bg-white/90 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs backdrop-blur-xs cursor-pointer"
+              title="重新启动分步配置向导"
+            >
+              <RefreshCw
+                size={13}
+                className="text-slate-500 dark:text-gray-400"
+              />
+              <span>重新配置向导</span>
+            </button>
+            {/* 配置已生效：概览只读，修改请走配置向导 */}
+            <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-gray-400 font-medium">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              <span>WorkBuddy 配置已生效 (models.json)</span>
             </div>
           </div>
         ) : (
@@ -1177,17 +1138,14 @@ export function WorkbuddyPanel() {
                 <button
                   type="button"
                   onClick={handlePrev}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white hover:bg-white text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs cursor-pointer"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-white/80 dark:border-white/10 bg-white/60 hover:bg-white/90 text-slate-700 dark:bg-white/5 dark:hover:bg-white/10 dark:text-gray-300 transition-all shadow-2xs backdrop-blur-xs cursor-pointer"
                 >
                   <ChevronLeft size={14} />
-                  <span>{t("common.previous")}</span>
+                  <span>上一步</span>
                 </button>
               ) : null}
               <span className="text-[11px] text-slate-500 dark:text-gray-400 font-medium px-2">
-                {t("message.2b2fce0f7192", {
-                  v0: currentStep + 1,
-                  v1: TOTAL_STEPS,
-                })}
+                步骤 {currentStep + 1} / {TOTAL_STEPS}
               </span>
             </div>
 
@@ -1196,10 +1154,11 @@ export function WorkbuddyPanel() {
               {configExists && (
                 <button
                   type="button"
-                  onClick={() => setShowSummary(true)}
+                  onClick={() => void load()}
                   className="text-xs text-slate-500 hover:text-slate-800 dark:text-gray-400 dark:hover:text-gray-200 px-3 py-2 rounded-lg transition-colors cursor-pointer"
+                  title="放弃未保存的修改并返回概览"
                 >
-                  {t("ui.13e491d46e85")}
+                  返回概览
                 </button>
               )}
 
@@ -1207,30 +1166,28 @@ export function WorkbuddyPanel() {
                 <button
                   type="button"
                   onClick={handleNext}
-                  className="flex items-center gap-1.5 px-6 py-2 rounded-xl text-xs font-medium bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white transition-colors shadow-xs cursor-pointer"
+                  className="flex items-center gap-1.5 px-6 py-2 rounded-xl text-xs font-medium bg-black hover:bg-neutral-800 text-white dark:bg-white dark:hover:bg-neutral-200 dark:text-black transition-colors shadow-xs cursor-pointer"
                 >
-                  <span>{t("common.next")}</span>
+                  <span>下一步</span>
                   <ChevronRight size={14} />
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={handleSave}
-                  disabled={testModalOpen}
+                  disabled={testModalOpen || !configConfirmed}
                   className={cn(
-                    "flex items-center justify-center gap-1.5 px-6 py-2 min-w-[210px] rounded-xl text-xs font-semibold text-white transition-colors shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                    "flex items-center justify-center gap-1.5 px-6 py-2 min-w-[210px] rounded-xl text-xs font-semibold transition-colors shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                     configConfirmed
-                      ? "bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800"
-                      : "bg-emerald-600/80 hover:bg-emerald-600",
+                      ? "bg-black hover:bg-neutral-800 text-white dark:bg-white dark:hover:bg-neutral-200 dark:text-black"
+                      : "bg-neutral-800 hover:bg-neutral-700 text-white dark:bg-neutral-200 dark:hover:bg-neutral-100 dark:text-black",
                   )}
                 >
                   {isExistingModel ? <Save size={14} /> : <Plus size={14} />}
                   <span>
                     {isExistingModel
-                      ? t("ui.6d6ec72c20ca", { v0: model })
-                      : t("ui.57b39fb0e864", {
-                          v0: model.trim() || t("ui.fd9949d72e07"),
-                        })}
+                      ? `确认并保存 (${model})`
+                      : `确认并新增 (${model.trim() || "新模型"})`}
                   </span>
                 </button>
               )}

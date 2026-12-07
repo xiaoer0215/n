@@ -1,8 +1,6 @@
 node_modules/
 dist/
 release/
-/output/
-scripts/__pycache__/
 .DS_Store
 *.log
 .env
@@ -33,3 +31,10 @@ copilot-api
 *.key
 *.key.pub
 updater.key*
+.pnpm-store/
+.tooling/
+server/docker-compose.override.yml
+
+# Local build output & browser automation artifacts
+/output/
+/.playwright-cli/

@@ -1,5 +1,3 @@
-import { BRAND } from "../lib/brand";
-import { t, useLocale } from "../lib/i18n";
 /**
  * ForceUpdateModal — 自动更新组件
  *
@@ -37,7 +35,7 @@ import {
   type UpdateDownloadEvent,
   type CandidateMirror,
 } from "../lib/api";
-import { isMac } from "../lib/platform";
+
 
 // ── 类型定义 ─────────────────────────────────────────────────────────────────
 
@@ -51,6 +49,7 @@ export interface BackendUpdateInfo {
   source?: string;
   proxy_url?: string;
   candidate_mirrors?: CandidateMirror[];
+  manifest_verified?: boolean;
 }
 
 export type UpdatePhase =
@@ -70,24 +69,9 @@ function formatBytes(bytes: number): string {
   return `${(bytes / Math.pow(k, i)).toFixed(1)} ${sizes[i]}`;
 }
 
-const GITHUB_RELEASES_URL = `https://github.com/${BRAND.repository}/releases/latest`;
-
-function getAcceleratedDownloadUrls(version?: string) {
-  if (!version) return [];
-  const cleanVer = version.replace(/^v/, "");
-  const slug = BRAND.userAgentName.replace(/[^A-Za-z0-9.-]+/g, "-");
-  const base = BRAND.updateManifestUrl.slice(0, BRAND.updateManifestUrl.lastIndexOf("/"));
-  const platforms = isMac() ? ["macOS-aarch64.dmg", "macOS-x64.dmg"] : ["Windows-x64-Setup.exe"];
-  return platforms.map((platform) => ({
-    name: `${BRAND.productName} ${platform.replace(/\.(dmg|exe)$/, "")}`,
-    url: `${base}/${slug}-v${cleanVer}-${platform}`,
-  }));
-}
+const GITHUB_RELEASES_URL = "https://github.com/xiaoer0215/n/releases/latest";
 
 // ── Hook ──────────────────────────────────────────────────────────────────────
-
-// 每个品牌使用自己的站点清单和签名包；更新源由 brands/versions.json 注入。
-const APP_UPDATES_ENABLED = true;
 
 export function useAppUpdater() {
   const [phase, setPhase] = useState<UpdatePhase>("idle");
@@ -100,9 +84,7 @@ export function useAppUpdater() {
   const [totalBytes, setTotalBytes] = useState(0);
   const [errorMessage, setErrorMessage] = useState("");
   const [isManualChecking, setIsManualChecking] = useState(false);
-  const [isBootCheckComplete, setIsBootCheckComplete] = useState(
-    !isTauri || !APP_UPDATES_ENABLED,
-  );
+  const [isBootCheckComplete, setIsBootCheckComplete] = useState(!isTauri);
 
   const downloadStarted = useRef(false);
   const hasBootChecked = useRef(false);
@@ -112,11 +94,11 @@ export function useAppUpdater() {
    * @param manual 是否为用户手动点击检查更新
    */
   const checkForUpdates = useCallback(async (manual = false) => {
-    if (!isTauri || !APP_UPDATES_ENABLED) {
+    if (!isTauri) {
       setIsBootCheckComplete(true);
       if (manual) {
         setIsManualChecking(false);
-        toast.info(t("ui.cdff2030ab00"));
+        toast.info("当前运行于 Web 浏览器预览环境");
       }
       return;
     }
@@ -131,12 +113,18 @@ export function useAppUpdater() {
       // Step 1: 调用 Rust 后端多源版本检测（updater.json -> GitHub API -> Raw -> jsDelivr）
       const info = await invoke<BackendUpdateInfo>("check_for_updates");
 
+      if (info.has_update && info.manifest_verified === false) {
+        throw new Error("更新清单未通过签名校验，已拒绝自动安装");
+      }
+
       if (!info.has_update) {
         setPhase("idle");
         setIsBootCheckComplete(true);
         if (manual) {
           setIsManualChecking(false);
-          toast.success(t("ui.6a4f675d7328", { v0: info.current_version }));
+          toast.success(
+            `当前已是最新版本 (v${info.current_version})，无需更新`,
+          );
         }
         return;
       }
@@ -183,10 +171,7 @@ export function useAppUpdater() {
               break;
             case "SwitchSource":
               toast.info(
-                t("ui.dc6e79b0af22", {
-                  v0: event.data.fromSource,
-                  v1: event.data.toSource,
-                }),
+                `通道 [${event.data.fromSource}] 波动，已自动无缝切换至 [${event.data.toSource}]`,
               );
               setCurrentSource(event.data.toSource);
               break;
@@ -214,14 +199,14 @@ export function useAppUpdater() {
         return;
       }
 
-      setErrorMessage(msg || t("ui.18569a10aa19"));
+      setErrorMessage(msg || "更新下载失败，请检查网络或配置代理");
       setPhase("error");
     }
   }, []);
 
   // 应用启动时快速执行静默检测，确保先检查更新，再决定是否进入初始化
   useEffect(() => {
-    if (!isTauri || !APP_UPDATES_ENABLED) {
+    if (!isTauri) {
       setIsBootCheckComplete(true);
       return;
     }
@@ -328,7 +313,6 @@ export function ForceUpdateModal({
   onClose,
   onExit,
 }: ForceUpdateModalProps) {
-  useLocale();
   const [restartCountdown, setRestartCountdown] = useState<number | null>(null);
 
   // 当更新安装完毕就绪时，启动 2 秒倒计时自动重启应用生效（亦可点击立即重启或选择稍后）
@@ -364,7 +348,7 @@ export function ForceUpdateModal({
   const downloadMirrors =
     backendInfo?.candidate_mirrors && backendInfo.candidate_mirrors.length > 0
       ? backendInfo.candidate_mirrors
-      : getAcceleratedDownloadUrls(backendInfo?.latest_version);
+      : [];
 
   return (
     <AnimatePresence>
@@ -373,7 +357,7 @@ export function ForceUpdateModal({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        className="fixed inset-0 top-11 z-50 flex items-center justify-center p-4 bg-slate-950/80"
+        className="fixed inset-0 top-11 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xl"
       >
         <motion.div
           initial={{ scale: 0.92, opacity: 0, y: 15 }}
@@ -382,20 +366,20 @@ export function ForceUpdateModal({
           className="relative w-full max-w-lg rounded-2xl border border-blue-500/30 bg-[#0f1322] text-slate-100 shadow-[0_20px_60px_-15px_rgba(30,58,138,0.5)] overflow-hidden"
         >
           {/* 顶部流光色条 */}
-          <div className="absolute top-0 left-0 right-0 h-1 bg-blue-500" />
+          <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500" />
 
           {/* 右上角关闭按钮 */}
           <button
             onClick={onClose}
             className="absolute top-3 right-3 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors z-20 cursor-pointer"
-            title={t("ui.1f55a34a74f1")}
+            title="稍后处理"
           >
             <X size={15} />
           </button>
 
           {/* 头部图标与版本展示 */}
           <div className="p-6 pb-4 flex flex-col items-center text-center">
-            <div className="w-14 h-14 rounded-2xl bg-blue-600/30 border border-blue-500/40 flex items-center justify-center shadow-lg shadow-blue-500/20 mb-3">
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-600/30 to-purple-600/30 border border-blue-500/40 flex items-center justify-center shadow-lg shadow-blue-500/20 mb-3">
               {phase === "ready" ? (
                 <CheckCircle2 className="w-7 h-7 text-emerald-400 animate-bounce" />
               ) : phase === "error" ? (
@@ -405,24 +389,24 @@ export function ForceUpdateModal({
               )}
             </div>
 
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold tracking-wide bg-blue-500/10 border border-blue-500/30 text-blue-400 mb-2">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold tracking-wide bg-blue-500/10 border border-blue-500/30 text-blue-400 mb-2">
               <Sparkles size={12} />
-              {phase === "ready" ? t("ui.8a26edb03dfd") : t("ui.01047404efa7")}
+              {phase === "ready" ? "更新已就绪" : "发现新版本"}
             </div>
 
             <h2 className="text-lg font-bold text-white tracking-tight">
               {phase === "ready"
-                ? t("ui.72596da4ac91")
+                ? "新版本已安装完成"
                 : phase === "manual"
-                  ? t("ui.4661c7074301")
-                  : t("ui.38993b0dc492")}
+                  ? "发现新版本（需手动下载）"
+                  : "正在自动下载新版本"}
             </h2>
             <p className="text-xs text-slate-400 mt-1 max-w-sm">
               {phase === "ready"
                 ? restartCountdown !== null && restartCountdown > 0
-                  ? t("ui.ccd9eedc9ffc", { v0: restartCountdown })
-                  : t("ui.6d1f92a8e169")
-                : t("ui.d8cc21376f03")}
+                  ? `客户端将在 ${restartCountdown} 秒后自动重启生效...`
+                  : "正在重启客户端生效..."
+                : "系统已开启多源竞速与死代理自愈模式，正在自动获取更新资源。"}
             </p>
 
             {/* 版本号对比 */}
@@ -444,7 +428,7 @@ export function ForceUpdateModal({
             <div className="px-6 py-2">
               <div className="text-[11px] text-slate-400 max-h-24 overflow-y-auto bg-black/40 border border-white/5 p-2.5 rounded-xl whitespace-pre-wrap leading-relaxed">
                 <span className="font-semibold text-slate-300 block mb-0.5">
-                  {t("ui.6a1a7c79a877")}
+                  更新内容：
                 </span>
                 {backendInfo.release_notes}
               </div>
@@ -464,37 +448,31 @@ export function ForceUpdateModal({
                     />
                     <span className="truncate">
                       {currentSource
-                        ? t("ui.75e385cc20c9", { v0: currentSource })
-                        : t("ui.c7b522d3f1f8")}
+                        ? `通道: ${currentSource}`
+                        : "正在连接最优高速通道..."}
                     </span>
                   </span>
                   <span className="font-mono text-blue-400 font-semibold flex-shrink-0">
-                    {pct > 0 ? `${pct}%` : t("ui.498556abb4d7")}
+                    {pct > 0 ? `${pct}%` : "连接中..."}
                   </span>
                 </div>
                 <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
                   <motion.div
-                    className="h-full bg-blue-500 rounded-full"
+                    className="h-full bg-gradient-to-r from-blue-500 to-indigo-500 rounded-full"
                     style={{ width: `${Math.max(pct, 5)}%` }}
                     transition={{ ease: "easeOut", duration: 0.2 }}
                   />
                 </div>
                 <div className="flex justify-between items-center text-[11px] text-slate-500 font-mono">
-                  <span>
-                    {t("message.626d6fa9a1f5", {
-                      v0: formatBytes(progressBytes),
-                    })}
-                  </span>
-                  <span>
-                    {t("message.8a067d4623a1", { v0: formatBytes(totalBytes) })}
-                  </span>
+                  <span>已下载: {formatBytes(progressBytes)}</span>
+                  <span>总大小: {formatBytes(totalBytes)}</span>
                 </div>
                 <div className="flex justify-end pt-0.5">
                   <button
                     onClick={onClose}
                     className="text-[11px] text-slate-400 hover:text-slate-200 transition-colors cursor-pointer py-1 px-2.5 rounded-lg hover:bg-white/5"
                   >
-                    {t("ui.c0432e08bc81")}
+                    稍后更新（后台放行）
                   </button>
                 </div>
               </div>
@@ -504,7 +482,7 @@ export function ForceUpdateModal({
             {phase === "installing" && (
               <div className="flex items-center justify-center gap-2 py-3 text-xs text-indigo-300 font-medium bg-indigo-500/10 border border-indigo-500/20 rounded-xl">
                 <RefreshCw size={14} className="animate-spin text-indigo-400" />
-                {t("ui.fc9cfa1688b5")}
+                更新包下载完成，正在校验并安装...
               </div>
             )}
 
@@ -513,23 +491,21 @@ export function ForceUpdateModal({
               <div className="flex gap-2">
                 <button
                   onClick={onRestart}
-                  className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-green-600 hover:bg-green-500 text-white font-medium text-xs shadow-lg shadow-green-500/25 transition-all active:scale-95 cursor-pointer"
+                  className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 text-white font-medium text-xs shadow-lg shadow-green-500/25 transition-all active:scale-95 cursor-pointer"
                 >
                   <RotateCcw size={14} />
                   <span>
-                    {t("message.3010d17ff78b", {
-                      v0:
-                        restartCountdown !== null && restartCountdown > 0
-                          ? ` (${restartCountdown}s)`
-                          : "",
-                    })}
+                    立即重启生效
+                    {restartCountdown !== null && restartCountdown > 0
+                      ? ` (${restartCountdown}s)`
+                      : ""}
                   </span>
                 </button>
                 <button
                   onClick={onClose}
                   className="px-4 py-2.5 rounded-xl text-slate-400 hover:text-white bg-white/5 hover:bg-white/10 text-xs transition-colors cursor-pointer"
                 >
-                  {t("ui.479fcc1cc066")}
+                  稍后
                 </button>
               </div>
             )}
@@ -551,8 +527,8 @@ export function ForceUpdateModal({
                   >
                     <AlertTriangle size={14} />
                     {phase === "error"
-                      ? t("ui.080be1943801")
-                      : t("ui.1753ea73e503")}
+                      ? "更新下载遇到障碍"
+                      : "自动安装包暂未就绪"}
                   </div>
                   <p
                     className={`text-[11px] leading-relaxed break-words ${
@@ -561,14 +537,15 @@ export function ForceUpdateModal({
                         : "text-amber-300/80"
                     }`}
                   >
-                    {errorMessage || t("ui.7cac129eaddc")}
+                    {errorMessage ||
+                      "多源镜像连接受限。系统已检测到国内与海外网络差异，请尝试点击下方备用通道直接下载。"}
                   </p>
                 </div>
 
                 {/* 候选多通道高速下载入口 */}
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-medium text-slate-400 text-left">
-                    {t("ui.a54ab611a83d")}
+                    备选下载通道（点击在浏览器中打开）：
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     {downloadMirrors.map((m, i) => (
@@ -602,7 +579,7 @@ export function ForceUpdateModal({
                     className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-600/30 transition-all active:scale-95 cursor-pointer"
                   >
                     <RefreshCw size={13} />
-                    {t("ui.c9412680e848")}
+                    智能重新探测
                   </button>
                   <a
                     href={backendInfo?.download_url ?? GITHUB_RELEASES_URL}
@@ -615,7 +592,7 @@ export function ForceUpdateModal({
                     target="_blank"
                     rel="noreferrer"
                     className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white text-xs transition-colors cursor-pointer"
-                    title={t("ui.a68134b317f5")}
+                    title="在 GitHub Releases 页面查看"
                   >
                     <ExternalLink size={13} />
                     GitHub
@@ -624,13 +601,13 @@ export function ForceUpdateModal({
                     onClick={onClose}
                     className="px-3.5 py-2.5 rounded-xl text-slate-400 hover:text-white bg-white/5 hover:bg-white/10 text-xs transition-colors cursor-pointer"
                   >
-                    {t("ui.479fcc1cc066")}
+                    稍后
                   </button>
                   {phase === "error" && (
                     <button
                       onClick={onExit}
                       className="flex items-center justify-center p-2.5 rounded-xl bg-white/5 hover:bg-red-500/20 hover:text-red-300 border border-white/10 text-slate-400 transition-colors cursor-pointer"
-                      title={t("ui.dee9d3a89e20")}
+                      title="退出软件"
                     >
                       <Power size={14} />
                     </button>

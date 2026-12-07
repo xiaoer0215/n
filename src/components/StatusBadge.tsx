@@ -1,4 +1,3 @@
-import { t, useLocale } from "../lib/i18n";
 import { useState } from "react";
 import {
   FileCode,
@@ -30,7 +29,6 @@ export function StatusBadge({
   accentColor = "blue",
   className,
 }: StatusBadgeProps) {
-  useLocale();
   const [copied, setCopied] = useState(false);
   const [opening, setOpening] = useState(false);
 
@@ -39,10 +37,10 @@ export function StatusBadge({
     try {
       await navigator.clipboard.writeText(path);
       setCopied(true);
-      toast.success(t("ui.4de7e08bd70e"));
+      toast.success("已复制配置文件路径");
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      toast.error(t("ui.f2c6b5167b9a"));
+      toast.error("复制失败");
     }
   };
 
@@ -53,19 +51,20 @@ export function StatusBadge({
     }
     if (!path) return;
     if (!exists) {
-      toast.warning(t("ui.fa8c68b2a0a8"));
+      toast.warning("配置文件尚未创建，请先点击保存配置以生成文件");
       return;
     }
     setOpening(true);
     try {
       const ok = await openConfigFile(path);
       if (ok) {
-        toast.success(t("ui.eb2ed44f52a5"));
+        toast.success("已打开配置文件");
       }
     } finally {
       setOpening(false);
     }
   };
+
 
   return (
     <div
@@ -97,7 +96,7 @@ export function StatusBadge({
             className="font-mono text-xs text-slate-800 dark:text-gray-200 block truncate select-all"
             title={path}
           >
-            {path || t("ui.a7e84088b522")}
+            {path || "未检测到安装或配置文件"}
           </span>
         </div>
       </div>
@@ -118,17 +117,17 @@ export function StatusBadge({
           {exists ? (
             <>
               <CheckCircle2 size={12} className="text-emerald-500" />
-              <span>{t("ui.50a31ec4fd63")}</span>
+              <span>已检测到配置</span>
             </>
           ) : path ? (
             <>
               <AlertCircle size={12} className="text-amber-500" />
-              <span>{t("ui.a4dfe0d6a0d9")}</span>
+              <span>待初始化</span>
             </>
           ) : (
             <>
               <AlertCircle size={12} className="text-rose-500" />
-              <span>{t("ui.ef860e597169")}</span>
+              <span>未检测到环境</span>
             </>
           )}
         </div>
@@ -146,7 +145,7 @@ export function StatusBadge({
                 : "text-slate-300 dark:text-gray-600 hover:text-slate-500 hover:bg-slate-200/40 dark:hover:text-gray-400 dark:hover:bg-white/5",
               opening && "opacity-50 cursor-wait",
             )}
-            title={exists ? t("ui.f4659695b66f") : t("ui.679f5b7680f0")}
+            title={exists ? "打开配置文件" : "配置文件尚未生成，请先保存配置"}
           >
             <ExternalLink size={13} />
           </button>
@@ -158,7 +157,7 @@ export function StatusBadge({
             type="button"
             onClick={handleCopy}
             className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 dark:text-gray-400 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
-            title={t("ui.090e9421463c")}
+            title="复制完整路径"
           >
             {copied ? (
               <Check size={13} className="text-emerald-500" />
@@ -174,7 +173,7 @@ export function StatusBadge({
             type="button"
             onClick={onReload}
             className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 dark:text-gray-400 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
-            title={t("ui.7309e2cf2b4a")}
+            title="重新检测配置文件"
           >
             <RefreshCw size={13} />
           </button>

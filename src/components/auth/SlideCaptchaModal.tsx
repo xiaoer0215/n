@@ -1,4 +1,3 @@
-import { t, useLocale } from "../../lib/i18n";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
@@ -17,7 +16,6 @@ export function SlideCaptchaModal({
   onSuccess,
   onClose,
 }: SlideCaptchaModalProps) {
-  useLocale();
   const [captchaData, setCaptchaData] = useState<CaptchaGenerateData | null>(
     null,
   );
@@ -45,7 +43,9 @@ export function SlideCaptchaModal({
       const data = await generateCaptcha();
       setCaptchaData(data);
     } catch (err: unknown) {
-      setErrorMsg(typeof err === "string" ? err : t("ui.25c60aaf2ca8"));
+      setErrorMsg(
+        typeof err === "string" ? err : "获取滑块验证码失败，请重试",
+      );
     } finally {
       setLoading(false);
     }
@@ -66,9 +66,7 @@ export function SlideCaptchaModal({
   useEffect(() => {
     if (!containerRef.current || !captchaData) return;
     if (containerRef.current.clientWidth > 0 && captchaData.master_width > 0) {
-      setDisplayScale(
-        containerRef.current.clientWidth / captchaData.master_width,
-      );
+      setDisplayScale(containerRef.current.clientWidth / captchaData.master_width);
     }
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -93,14 +91,10 @@ export function SlideCaptchaModal({
     setErrorMsg(null);
 
     try {
-      await verifyCaptcha(
-        captchaData.captcha_id,
-        finalX,
-        captchaData.thumb_display_y,
-      );
+      await verifyCaptcha(captchaData.captcha_id, finalX, captchaData.thumb_display_y);
       onSuccess();
     } catch (err: unknown) {
-      setErrorMsg(typeof err === "string" ? err : t("ui.be28089bb41a"));
+      setErrorMsg(typeof err === "string" ? err : "验证失败，请重新尝试");
       // 按照 PRD 规范：校验失败后必须换新图
       void loadChallenge();
     } finally {
@@ -169,7 +163,7 @@ export function SlideCaptchaModal({
   return createPortal(
     <AnimatePresence>
       <div
-        className="fixed inset-0 top-11 z-[110] flex items-center justify-center p-4 bg-black/60 select-none"
+        className="fixed inset-0 top-11 z-[110] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs select-none"
         onClick={(e) => {
           if (!verifying && e.target === e.currentTarget) {
             onClose();
@@ -188,7 +182,7 @@ export function SlideCaptchaModal({
             <div className="flex items-center gap-2">
               <ShieldCheck size={18} className="text-blue-500" />
               <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                {t("ui.96ff208cbd69")}
+                完成安全滑块验证
               </span>
             </div>
             <div className="flex items-center gap-1">
@@ -197,19 +191,16 @@ export function SlideCaptchaModal({
                 onClick={() => void loadChallenge()}
                 disabled={loading || verifying}
                 className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-gray-200 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors disabled:opacity-40 cursor-pointer"
-                title={t("ui.e656beb0bd6c")}
+                title="换一张"
               >
-                <RefreshCw
-                  size={14}
-                  className={loading ? "animate-spin" : ""}
-                />
+                <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
               </button>
               <button
                 type="button"
                 onClick={onClose}
                 disabled={verifying}
                 className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-gray-200 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors cursor-pointer"
-                title={t("common.cancel")}
+                title="取消"
               >
                 <X size={16} />
               </button>
@@ -225,7 +216,7 @@ export function SlideCaptchaModal({
             {loading ? (
               <div className="flex flex-col items-center gap-2 text-slate-400 dark:text-gray-500">
                 <Loader2 size={24} className="animate-spin text-blue-500" />
-                <span className="text-xs">{t("ui.3eac02fa0203")}</span>
+                <span className="text-xs">加载验证码图片...</span>
               </div>
             ) : captchaData ? (
               <>
@@ -236,7 +227,7 @@ export function SlideCaptchaModal({
                   className="w-full h-full object-cover block pointer-events-none"
                   draggable={false}
                   onError={() => {
-                    setErrorMsg(t("ui.e13ab12bf360"));
+                    setErrorMsg("验证码底图加载失败，请点击重试");
                     setCaptchaData(null);
                   }}
                 />
@@ -257,7 +248,7 @@ export function SlideCaptchaModal({
                     className="w-full h-full object-contain pointer-events-none"
                     draggable={false}
                     onError={() => {
-                      setErrorMsg(t("ui.9b5982deba01"));
+                      setErrorMsg("拼图滑块碎片加载失败，请点击重试");
                       setCaptchaData(null);
                     }}
                   />
@@ -265,9 +256,9 @@ export function SlideCaptchaModal({
 
                 {/* 校验中遮罩 */}
                 {verifying && (
-                  <div className="absolute inset-0 bg-black/40 flex items-center justify-center gap-2 text-white text-xs font-medium">
+                  <div className="absolute inset-0 bg-black/40 backdrop-blur-xs flex items-center justify-center gap-2 text-white text-xs font-medium">
                     <Loader2 size={16} className="animate-spin" />
-                    <span>{t("ui.5efc0bd99ef3")}</span>
+                    <span>校验中...</span>
                   </div>
                 )}
               </>
@@ -278,14 +269,14 @@ export function SlideCaptchaModal({
                   {errorMsg}
                 </span>
                 <p className="text-[11px] text-slate-500 dark:text-gray-400 leading-normal">
-                  {t("ui.d754fb926744")}
+                  💡 若反复加载失败，请检查网络或开启系统代理 / VPN 的 TUN 模式
                 </p>
                 <button
                   type="button"
                   onClick={() => void loadChallenge()}
                   className="mt-1 px-4 py-1.5 bg-blue-500 hover:bg-blue-600 active:scale-95 text-white rounded-lg text-xs font-medium cursor-pointer transition-all shadow-xs"
                 >
-                  {t("ui.63856c026e23")}
+                  点击重试
                 </button>
               </div>
             ) : null}
@@ -302,7 +293,7 @@ export function SlideCaptchaModal({
                   errorMsg.includes("网络") ||
                   errorMsg.includes("拦截")) && (
                   <div className="text-[10px] text-slate-500 dark:text-gray-400 mt-0.5">
-                    {t("ui.917534db1209")}
+                    💡 提示：若使用科学上网工具，建议开启 TUN 虚拟网卡模式或确保系统代理开启
                   </div>
                 )}
               </div>
@@ -328,15 +319,13 @@ export function SlideCaptchaModal({
 
               {/* 轨道中央引导提示文字 */}
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-slate-400 dark:text-gray-500 text-xs">
-                {isDragging ? t("ui.1a2a5b677ccf") : t("ui.c8434d3feb44")}
+                {isDragging ? "松开完成验证" : "按住滑块向右拖动完成拼图"}
               </div>
 
               {/* 滑块手柄 */}
               <div
                 className={`absolute top-1 bottom-1 w-10 bg-white dark:bg-blue-600 rounded-lg shadow-md border border-slate-200 dark:border-blue-400 flex items-center justify-center text-slate-600 dark:text-white cursor-grab active:cursor-grabbing hover:scale-105 active:scale-95 ${
-                  isDragging
-                    ? "transition-transform"
-                    : "transition-all duration-200"
+                  isDragging ? "transition-transform" : "transition-all duration-200"
                 }`}
                 style={{
                   left: `calc(${sliderPercent}% - ${sliderPercent * 0.4}px)`,

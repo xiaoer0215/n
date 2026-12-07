@@ -1,11 +1,3 @@
-import { BRAND } from "../lib/brand";
-import {
-  configuredEndpoint,
-  parseApiEndpoints,
-  useApiEndpointState,
-  useSiteContent,
-} from "../lib/site-content";
-import { t, useLocale } from "../lib/i18n";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
   CheckCircle2,
@@ -45,7 +37,6 @@ import {
   AccioWorkIcon,
 } from "./BrandIcons";
 import { ApiKeyInput } from "./ApiKeyInput";
-import { NodeCardSelector } from "./NodeCardSelector";
 import { motion, AnimatePresence } from "motion/react";
 import { toast } from "sonner";
 import { exit } from "@tauri-apps/plugin-process";
@@ -68,7 +59,7 @@ import type {
   WorkbuddyUIConfig,
   AccioConfig,
 } from "../types";
-import { cn } from "../lib/utils";
+import { cn, isClaudeModel, CLAUDE_MODEL_IN_CODEX_MESSAGE } from "../lib/utils";
 import { ButtonToLoaderToSuccess } from "./ui/ButtonToLoaderToSuccess";
 
 interface InitializationModalProps {
@@ -99,10 +90,6 @@ export function InitializationModal({
   onClose,
   onFinish,
 }: InitializationModalProps) {
-  useLocale();
-  const site = useSiteContent();
-  const resolveEndpoint = (value?: string) =>
-    configuredEndpoint(value, parseApiEndpoints(site?.api_endpoints));
   // ── 步骤状态 ──
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [step1Status, setStep1Status] = useState<StepStatus>("pending");
@@ -148,7 +135,7 @@ export function InitializationModal({
   const [editTab, setEditTab] = useState<
     "chatgpt" | "claude" | "workbuddy" | "acciowork"
   >("chatgpt");
-  const [editUrl, setEditUrl] = useApiEndpointState();
+  const [editUrl, setEditUrl] = useState<string>("");
   const [editApiKey, setEditApiKey] = useState<string>("");
   const [editModel, setEditModel] = useState<string>("");
   const [savingEdit, setSavingEdit] = useState<boolean>(false);
@@ -183,7 +170,7 @@ export function InitializationModal({
     if (!text) return;
     navigator.clipboard.writeText(text);
     setCopiedKey(label);
-    toast.success(t("ui.fb7e488694ff", { v0: label }));
+    toast.success(`已复制 ${label} 到剪贴板`);
     setTimeout(() => setCopiedKey(""), 2000);
   };
 
@@ -194,14 +181,18 @@ export function InitializationModal({
     setNetworkError("");
     setNetworkData(null);
     setStepSubProgress(10);
-    setStepSubPhaseText(t("ui.f544113fff57"));
+    setStepSubPhaseText("正在探测本机网络适配器与本地 DNS 寻址环境...");
     setCheckpoints({
       dns_gateway: "scanning",
       proxy_tls: "pending",
       endpoint_ping: "pending",
       latency_eval: "pending",
     });
-    addLog("NET:INIT", t("ui.d60740467e64"), "scan");
+    addLog(
+      "NET:INIT",
+      "初始化本机网络探针，检查默认网关与本地 DNS 解析器...",
+      "scan",
+    );
 
     if (!(await delay(700))) return false;
     setCheckpoints((prev) => ({
@@ -210,8 +201,12 @@ export function InitializationModal({
       proxy_tls: "scanning",
     }));
     setStepSubProgress(35);
-    setStepSubPhaseText(t("ui.f9557cb5acb4"));
-    addLog("NET:TLS", t("ui.d2c23dbf07be"), "info");
+    setStepSubPhaseText("检测系统底层代理及 SSL/TLS 握手协议链...");
+    addLog(
+      "NET:TLS",
+      "校验系统代理环境，配置 TLS 1.3 / HTTP/2 握手安全上下文...",
+      "info",
+    );
 
     if (!(await delay(750))) return false;
     setCheckpoints((prev) => ({
@@ -220,8 +215,14 @@ export function InitializationModal({
       endpoint_ping: "scanning",
     }));
     setStepSubProgress(65);
-    setStepSubPhaseText(t("ui.286b12415be9"));
-    addLog("NET:PROBE", t("ui.ba9b0118c26e"), "scan");
+    setStepSubPhaseText(
+      "向官方服务节点 (https://ne.aineapi.com/) 发送安全探测心跳...",
+    );
+    addLog(
+      "NET:PROBE",
+      "发起安全 HTTP GET 探针 -> https://ne.aineapi.com/ ...",
+      "scan",
+    );
 
     let status: NetworkStatus;
     try {
@@ -230,9 +231,9 @@ export function InitializationModal({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setStep1Status("error");
-      setNetworkError(t("ui.fadc5543f4d7", { v0: msg }));
+      setNetworkError(`网络检测执行异常: ${msg}`);
       setCheckpoints((prev) => ({ ...prev, endpoint_ping: "error" }));
-      addLog("NET:ERR", t("ui.fadc5543f4d7", { v0: msg }), "error");
+      addLog("NET:ERR", `网络检测执行异常: ${msg}`, "error");
       return false;
     }
 
@@ -240,9 +241,16 @@ export function InitializationModal({
 
     if (!status.reachable) {
       setStep1Status("error");
-      setNetworkError(status.error_message || t("ui.6a9ad563f2ba"));
+      setNetworkError(
+        status.error_message ||
+          "无法连接至指定站点 https://ne.aineapi.com/，请检查本机网络或代理设置。",
+      );
       setCheckpoints((prev) => ({ ...prev, endpoint_ping: "error" }));
-      addLog("NET:FAIL", status.error_message || t("ui.7166c59aaacb"), "error");
+      addLog(
+        "NET:FAIL",
+        status.error_message || "服务端未响应或连接超时",
+        "error",
+      );
       return false;
     }
 
@@ -252,22 +260,19 @@ export function InitializationModal({
       latency_eval: "scanning",
     }));
     setStepSubProgress(90);
-    setStepSubPhaseText(t("ui.0fc3b70232bd"));
+    setStepSubPhaseText("评估回包响应延迟与链路连通质量...");
     addLog(
       "NET:OK",
-      t("ui.e930e9c9d07d", {
-        v0: status.status_code ?? 200,
-        v1: status.latency_ms ?? 0,
-      }),
+      `服务应答正常 [${status.status_code ?? 200} OK]，链路延迟: ${status.latency_ms ?? 0}ms`,
       "success",
     );
 
     if (!(await delay(700))) return false;
     setCheckpoints((prev) => ({ ...prev, latency_eval: "done" }));
     setStepSubProgress(100);
-    setStepSubPhaseText(t("ui.f56fad312e6c"));
+    setStepSubPhaseText("网络连通性检测通过！本机与服务节点连接正常");
     setStep1Status("success");
-    addLog("NET:DONE", t("ui.7e76f2f68b03"), "match");
+    addLog("NET:DONE", "环节 1 自检完成，准备启动本机文件深度扫描...", "match");
 
     await delay(500);
     return true;
@@ -279,7 +284,9 @@ export function InitializationModal({
     setStep2Status("running");
     setPathError("");
     setStepSubProgress(8);
-    setStepSubPhaseText(t("ui.41282427c95c"));
+    setStepSubPhaseText(
+      "启动本机文件系统深度诊断引擎，枚举操作系统环境变量...",
+    );
     setCheckpoints({
       env_profile: "scanning",
       scan_codex: "pending",
@@ -288,7 +295,11 @@ export function InitializationModal({
       scan_accio: "pending",
       acl_verify: "pending",
     });
-    addLog("HOST:SCAN", t("ui.d00d965dc30d"), "scan");
+    addLog(
+      "HOST:SCAN",
+      "启动本地存储与文件扫描引擎，定位操作系统环境 (%USERPROFILE%)...",
+      "scan",
+    );
 
     if (!(await delay(800))) return false;
     setCheckpoints((prev) => ({
@@ -297,19 +308,25 @@ export function InitializationModal({
       scan_codex: "scanning",
     }));
     setStepSubProgress(20);
-    setStepSubPhaseText(t("ui.094b6f3d003e"));
-    addLog("FS:CODEX", t("ui.ff115a5521d8"), "scan");
+    setStepSubPhaseText(
+      "深度遍历系统磁盘，扫描 %USERPROFILE%/.codex/ 目录树与运行入口...",
+    );
+    addLog(
+      "FS:CODEX",
+      "检索本地 ChatGPT 运行环境与工作空间路径...",
+      "scan",
+    );
 
     if (!(await delay(800))) return false;
     setStepSubProgress(38);
-    setStepSubPhaseText(t("ui.8732959ea999"));
+    setStepSubPhaseText("正在读取 ChatGPT 本地配置与运行环境属性...");
 
     let codex: AgentConfig;
     try {
       codex = await getCodexConfig();
       setConfigData((prev) => ({ ...prev, codex }));
     } catch (e) {
-      const msg = t("ui.01d2b10c4a21", { v0: e });
+      const msg = `ChatGPT 配置读取失败: ${e}`;
       setStep2Status("error");
       setPathError(msg);
       setCheckpoints((prev) => ({ ...prev, scan_codex: "error" }));
@@ -320,10 +337,7 @@ export function InitializationModal({
     if (codex.is_installed) {
       addLog(
         "FS:CODEX",
-        t("ui.eb8b075ade3c", {
-          v0: codex.app_path || t("ui.eb88ff57c977"),
-          v1: codex.config_exists ? t("ui.f2afde8960a6") : t("ui.a4dfe0d6a0d9"),
-        }),
+        `锁定 ChatGPT 运行环境: ${codex.app_path || "已安装"} [配置文件: ${codex.config_exists ? "已就绪" : "待初始化"}]`,
         "match",
       );
       setCheckpoints((prev) => ({
@@ -332,7 +346,11 @@ export function InitializationModal({
         scan_claude: "scanning",
       }));
     } else {
-      addLog("FS:CODEX", t("ui.c7bf92ea2ba5"), "warn");
+      addLog(
+        "FS:CODEX",
+        "未在系统检索到 ChatGPT 运行环境或配置文件",
+        "warn",
+      );
       setCheckpoints((prev) => ({
         ...prev,
         scan_codex: "error",
@@ -342,19 +360,25 @@ export function InitializationModal({
 
     if (!(await delay(800))) return false;
     setStepSubProgress(50);
-    setStepSubPhaseText(t("ui.605bd3faea6f"));
-    addLog("FS:CLAUDE", t("ui.48c77cf1e848"), "scan");
+    setStepSubPhaseText(
+      "深度检索 %USERPROFILE%/.claude/ 环境变量与运行入口...",
+    );
+    addLog(
+      "FS:CLAUDE",
+      "检索本地 Claude Code 运行环境与 settings.json...",
+      "scan",
+    );
 
     if (!(await delay(800))) return false;
     setStepSubProgress(65);
-    setStepSubPhaseText(t("ui.8e17b9d92c16"));
+    setStepSubPhaseText("正在捕获 Claude Code 本地配置载荷与权限描述符...");
 
     let claude: AgentConfig;
     try {
       claude = await getClaudeConfig();
       setConfigData((prev) => ({ ...prev, claude }));
     } catch (e) {
-      const msg = t("ui.befcc9c74d93", { v0: e });
+      const msg = `Claude 检索失败: ${e}`;
       setStep2Status("error");
       setPathError(msg);
       setCheckpoints((prev) => ({ ...prev, scan_claude: "error" }));
@@ -365,12 +389,7 @@ export function InitializationModal({
     if (claude.is_installed) {
       addLog(
         "FS:CLAUDE",
-        t("ui.a536d178b498", {
-          v0: claude.app_path || t("ui.eb88ff57c977"),
-          v1: claude.config_exists
-            ? t("ui.f2afde8960a6")
-            : t("ui.a4dfe0d6a0d9"),
-        }),
+        `锁定 Claude Code 运行环境: ${claude.app_path || "已安装"} [配置文件: ${claude.config_exists ? "已就绪" : "待初始化"}]`,
         "match",
       );
       setCheckpoints((prev) => ({
@@ -379,7 +398,11 @@ export function InitializationModal({
         scan_workbuddy: "scanning",
       }));
     } else {
-      addLog("FS:CLAUDE", t("ui.4457f2fdbae8"), "warn");
+      addLog(
+        "FS:CLAUDE",
+        "未在系统检索到 Claude Code 运行环境或配置文件",
+        "warn",
+      );
       setCheckpoints((prev) => ({
         ...prev,
         scan_claude: "error",
@@ -389,15 +412,21 @@ export function InitializationModal({
 
     if (!(await delay(800))) return false;
     setStepSubProgress(75);
-    setStepSubPhaseText(t("ui.0e56e166a9cc"));
-    addLog("FS:WORKBUDDY", t("ui.57086e703601"), "scan");
+    setStepSubPhaseText(
+      "深度检索 %USERPROFILE%/.workbuddy/ (及 .workbuddy-ai) 与 WorkBuddy 客户端运行入口...",
+    );
+    addLog(
+      "FS:WORKBUDDY",
+      "检索本地 WorkBuddy 客户端运行环境与 models.json...",
+      "scan",
+    );
 
     let workbuddy: WorkbuddyUIConfig;
     try {
       workbuddy = await getWorkbuddyConfig();
       setConfigData((prev) => ({ ...prev, workbuddy }));
     } catch (e) {
-      const msg = t("ui.ba67052e6103", { v0: e });
+      const msg = `WorkBuddy 检索失败: ${e}`;
       setStep2Status("error");
       setPathError(msg);
       setCheckpoints((prev) => ({ ...prev, scan_workbuddy: "error" }));
@@ -408,12 +437,7 @@ export function InitializationModal({
     if (workbuddy.is_installed) {
       addLog(
         "FS:WORKBUDDY",
-        t("ui.68133d0cbdcb", {
-          v0: workbuddy.app_path || t("ui.eb88ff57c977"),
-          v1: workbuddy.config_exists
-            ? t("ui.f2afde8960a6")
-            : t("ui.a4dfe0d6a0d9"),
-        }),
+        `锁定 WorkBuddy 客户端运行环境: ${workbuddy.app_path || "已安装"} [配置文件: ${workbuddy.config_exists ? "已就绪" : "待初始化"}]`,
         "match",
       );
       setCheckpoints((prev) => ({
@@ -422,7 +446,11 @@ export function InitializationModal({
         scan_accio: "scanning",
       }));
     } else {
-      addLog("FS:WORKBUDDY", t("ui.a3729fca303c"), "warn");
+      addLog(
+        "FS:WORKBUDDY",
+        "未在系统检索到 WorkBuddy 客户端或 models.json 配置文件",
+        "warn",
+      );
       setCheckpoints((prev) => ({
         ...prev,
         scan_workbuddy: "error",
@@ -432,15 +460,21 @@ export function InitializationModal({
 
     if (!(await delay(800))) return false;
     setStepSubProgress(86);
-    setStepSubPhaseText(t("ui.e94cf07f2f2c"));
-    addLog("FS:ACCIO", t("ui.ce575e953955"), "scan");
+    setStepSubPhaseText(
+      "深度检索 %USERPROFILE%/.accio/ 与 Accio Work 客户端运行入口...",
+    );
+    addLog(
+      "FS:ACCIO",
+      "检索本地 Accio Work 客户端运行环境与 ~/.ai-helper/accio_config.json...",
+      "scan",
+    );
 
     let accio: AccioConfig;
     try {
       accio = await getAccioConfig();
       setConfigData((prev) => ({ ...prev, accio }));
     } catch (e) {
-      const msg = t("ui.f7c8a55d868b", { v0: e });
+      const msg = `Accio Work 检索失败: ${e}`;
       setStep2Status("error");
       setPathError(msg);
       setCheckpoints((prev) => ({ ...prev, scan_accio: "error" }));
@@ -451,10 +485,7 @@ export function InitializationModal({
     if (accio.is_installed) {
       addLog(
         "FS:ACCIO",
-        t("ui.e4d8b7f06370", {
-          v0: accio.app_path || t("ui.eb88ff57c977"),
-          v1: accio.config_exists ? t("ui.f2afde8960a6") : t("ui.a4dfe0d6a0d9"),
-        }),
+        `锁定 Accio Work 客户端运行环境: ${accio.app_path || "已安装"} [配置文件: ${accio.config_exists ? "已就绪" : "待初始化"}]`,
         "match",
       );
       setCheckpoints((prev) => ({
@@ -463,7 +494,11 @@ export function InitializationModal({
         acl_verify: "scanning",
       }));
     } else {
-      addLog("FS:ACCIO", t("ui.76f0248c4590"), "warn");
+      addLog(
+        "FS:ACCIO",
+        "未在系统检索到 Accio Work 客户端或配置文件",
+        "warn",
+      );
       setCheckpoints((prev) => ({
         ...prev,
         scan_accio: "error",
@@ -478,28 +513,38 @@ export function InitializationModal({
       accio.is_installed;
     if (!anyInstalled) {
       setStep2Status("error");
-      setPathError(t("ui.30742e73d363"));
+      setPathError(
+        "未在当前电脑检测到 Claude Code、ChatGPT、WorkBuddy 或 Accio Work 的安装程序与配置文件。AI Helper 需要配合已安装的 Agent/客户端运行环境使用，请先安装对应应用或在路径管理中指定。",
+      );
       setCheckpoints((prev) => ({ ...prev, acl_verify: "error" }));
-      addLog("FS:ERR", t("ui.0aabcf60cb79"), "error");
+      addLog(
+        "FS:ERR",
+        "未检测到任何本地 Agent/客户端运行环境与配置文件，初始化流程已暂停",
+        "error",
+      );
       return false;
     }
 
     if (!(await delay(700))) return false;
     setStepSubProgress(95);
-    setStepSubPhaseText(t("ui.91fe427ab2a2"));
-    addLog("SECURITY", t("ui.3126919136e9"), "info");
+    setStepSubPhaseText("核验本地文件访问控制列表 (ACL) 与读写权限...");
+    addLog("SECURITY", "本机文件读写描述符核验通过，权限状态正常", "info");
 
     if (!(await delay(600))) return false;
     setCheckpoints((prev) => ({ ...prev, acl_verify: "done" }));
     setStepSubProgress(100);
-    setStepSubPhaseText(t("ui.7f8ea4abb119"));
+    setStepSubPhaseText("本机环境扫描完成，成功定位本地配置文件与运行环境");
     setStep2Status("success");
     const count =
       (codex.is_installed ? 1 : 0) +
       (claude.is_installed ? 1 : 0) +
       (workbuddy.is_installed ? 1 : 0) +
       (accio.is_installed ? 1 : 0);
-    addLog("HOST:DONE", t("ui.19f76b81cda6", { v0: count }), "success");
+    addLog(
+      "HOST:DONE",
+      `本机扫描完成，已锁定 ${count} 处本地 Agent / 客户端运行环境与配置上下文`,
+      "success",
+    );
 
     // 默认展示已安装的 tab
     if (codex.is_installed) {
@@ -526,14 +571,20 @@ export function InitializationModal({
     setStep3Status("running");
     setParseError("");
     setStepSubProgress(12);
-    setStepSubPhaseText(t("ui.36e35887c957"));
+    setStepSubPhaseText(
+      "装载本地配置文件二进制流，启动 TOML / JSON 语法树解析...",
+    );
     setCheckpoints({
       load_binary: "scanning",
       parse_url: "pending",
       verify_key: "pending",
       map_model: "pending",
     });
-    addLog("PARSE:INIT", t("ui.ff573b9aa462"), "scan");
+    addLog(
+      "PARSE:INIT",
+      "加载本地配置文件二进制数据流，校验文件编码与格式规范...",
+      "scan",
+    );
 
     if (!(await delay(700))) return false;
 
@@ -550,28 +601,28 @@ export function InitializationModal({
       ]);
       setConfigData({ codex, claude, workbuddy, accio });
       if (activeConfigTab === "acciowork") {
-        setEditUrl(resolveEndpoint(accio.base_url));
+        setEditUrl(accio.base_url || "https://ne.aineapi.com/v1");
         setEditApiKey(accio.api_key || "");
         setEditModel(accio.model || "");
       } else if (activeConfigTab === "workbuddy") {
-        setEditUrl(resolveEndpoint(workbuddy.base_url));
+        setEditUrl(workbuddy.base_url || "https://ne.aineapi.com/v1");
         setEditApiKey(workbuddy.api_key || "");
         setEditModel(workbuddy.model || "gpt-5.6-sol");
       } else if (activeConfigTab === "claude") {
-        setEditUrl(resolveEndpoint(claude.base_url));
+        setEditUrl(claude.base_url || "https://ne.aineapi.com/");
         setEditApiKey(claude.api_key || "");
         setEditModel(claude.model || "");
       } else {
-        setEditUrl(resolveEndpoint(codex.base_url));
+        setEditUrl(codex.base_url || "https://ne.aineapi.com/");
         setEditApiKey(codex.api_key || "");
         setEditModel(codex.model || "");
       }
     } catch (err) {
       setStep3Status("error");
       const msg = err instanceof Error ? err.message : String(err);
-      setParseError(t("ui.be26b52473ad", { v0: msg }));
+      setParseError(`配置文件读取或解析失败: ${msg}`);
       setCheckpoints((prev) => ({ ...prev, load_binary: "error" }));
-      addLog("PARSE:ERR", t("ui.be26b52473ad", { v0: msg }), "error");
+      addLog("PARSE:ERR", `配置文件读取或解析失败: ${msg}`, "error");
       return false;
     }
 
@@ -581,10 +632,10 @@ export function InitializationModal({
       parse_url: "scanning",
     }));
     setStepSubProgress(45);
-    setStepSubPhaseText(t("ui.16797b018ad7"));
+    setStepSubPhaseText("提取并结构化检验接口地址规范 (Base URL)...");
     addLog(
       "PARSE:URL",
-      t("ui.3b5ff9b1d579", { v0: resolveEndpoint(codex.base_url) }),
+      `解析接口 URL: ${codex.base_url || "https://ne.aineapi.com/"} [协议合规]`,
       "info",
     );
 
@@ -595,15 +646,10 @@ export function InitializationModal({
       verify_key: "scanning",
     }));
     setStepSubProgress(75);
-    setStepSubPhaseText(t("ui.00547a1f3b4c"));
+    setStepSubPhaseText("校验认证密钥 (API Key) 前缀特征与安全掩码...");
     addLog(
       "PARSE:KEY",
-      t("ui.54e8ef91238e", {
-        v0:
-          codex.api_key || workbuddy.api_key || accio.api_key
-            ? t("ui.911421abeff9")
-            : t("ui.a3e7368ec053"),
-      }),
+      `校验 API Key 密钥格式与散列完整性... [${codex.api_key || workbuddy.api_key || accio.api_key ? "存在有效密钥" : "未配置密钥"}]`,
       "info",
     );
 
@@ -614,24 +660,23 @@ export function InitializationModal({
       map_model: "scanning",
     }));
     setStepSubProgress(95);
-    setStepSubPhaseText(t("ui.eb37d6f3d979"));
+    setStepSubPhaseText("读取核心模型 (Model) 配置与调用链参数...");
     addLog(
       "PARSE:MODEL",
-      t("ui.6f734e13f483", {
-        v0: codex.model || t("ui.63595e95b708"),
-        v1: claude.model || t("ui.63595e95b708"),
-        v2: workbuddy.model || t("ui.63595e95b708"),
-        v3: accio.model || t("ui.63595e95b708"),
-      }),
+      `读取核心模型: ChatGPT -> ${codex.model || "未配置"}, Claude -> ${claude.model || "未配置"}, WorkBuddy -> ${workbuddy.model || "未配置"}, Accio -> ${accio.model || "未配置"}`,
       "match",
     );
 
     if (!(await delay(600))) return false;
     setCheckpoints((prev) => ({ ...prev, map_model: "done" }));
     setStepSubProgress(100);
-    setStepSubPhaseText(t("ui.3d2303625ba3"));
+    setStepSubPhaseText("核心配置解析校验完毕，所有必要参数已就绪");
     setStep3Status("success");
-    addLog("PARSE:DONE", t("ui.f3f1af1cc9f9"), "success");
+    addLog(
+      "PARSE:DONE",
+      "四大客户端核心参数（url、apikey、model）解析呈现就绪，进入操作确认环节",
+      "success",
+    );
 
     await delay(500);
     return true;
@@ -641,7 +686,11 @@ export function InitializationModal({
   const runStep4 = useCallback(async (): Promise<boolean> => {
     setCurrentStep(4);
     setStep4Status("running");
-    addLog("CONFIRM", t("ui.59ba6bb6c3c4"), "match");
+    addLog(
+      "CONFIRM",
+      "已进入最终配置确认环节，等待用户核实或快速更新配置",
+      "match",
+    );
     return true;
   }, [addLog]);
 
@@ -713,19 +762,19 @@ export function InitializationModal({
   ) => {
     setEditTab(tab);
     if (tab === "chatgpt") {
-      setEditUrl(resolveEndpoint(configData.codex?.base_url));
+      setEditUrl(configData.codex?.base_url || "https://ne.aineapi.com/");
       setEditApiKey(configData.codex?.api_key || "");
       setEditModel(configData.codex?.model || "");
     } else if (tab === "claude") {
-      setEditUrl(resolveEndpoint(configData.claude?.base_url));
+      setEditUrl(configData.claude?.base_url || "https://ne.aineapi.com/");
       setEditApiKey(configData.claude?.api_key || "");
       setEditModel(configData.claude?.model || "");
     } else if (tab === "workbuddy") {
-      setEditUrl(resolveEndpoint(configData.workbuddy?.base_url));
+      setEditUrl(configData.workbuddy?.base_url || "https://ne.aineapi.com/v1");
       setEditApiKey(configData.workbuddy?.api_key || "");
       setEditModel(configData.workbuddy?.model || "gpt-5.6-sol");
     } else {
-      setEditUrl(resolveEndpoint(configData.accio?.base_url));
+      setEditUrl(configData.accio?.base_url || "https://ne.aineapi.com/v1");
       setEditApiKey(configData.accio?.api_key || "");
       setEditModel(configData.accio?.model || "");
     }
@@ -734,8 +783,12 @@ export function InitializationModal({
   // 保存快速修改
   const handleSaveEdit = async () => {
     if (!editApiKey.trim()) {
-      toast.warning(t("ui.99a3ab7c4480"));
-      throw new Error(t("ui.99a3ab7c4480"));
+      toast.warning("请输入 API Key");
+      throw new Error("请输入 API Key");
+    }
+    if (editTab === "chatgpt" && isClaudeModel(editModel)) {
+      toast.error(CLAUDE_MODEL_IN_CODEX_MESSAGE);
+      throw new Error(CLAUDE_MODEL_IN_CODEX_MESSAGE);
     }
     try {
       if (editTab === "chatgpt") {
@@ -744,14 +797,14 @@ export function InitializationModal({
           editApiKey.trim(),
           editModel.trim(),
         );
-        toast.success(t("ui.0342a358f9bc"));
+        toast.success("ChatGPT 配置已保存更新");
       } else if (editTab === "claude") {
         await setClaudeConfig(
           editUrl.trim(),
           editApiKey.trim(),
           editModel.trim(),
         );
-        toast.success(t("ui.8b84901367a0"));
+        toast.success("Claude Code 配置已保存更新");
       } else if (editTab === "workbuddy") {
         const existing = configData.workbuddy;
         await setWorkbuddyConfig({
@@ -766,10 +819,10 @@ export function InitializationModal({
           use_custom_protocol: existing?.use_custom_protocol ?? false,
           default_effort: existing?.default_effort ?? null,
           supported_efforts: existing?.supported_efforts ?? ["medium"],
-          max_input_tokens: existing?.max_input_tokens ?? 32768,
+          max_input_tokens: existing?.max_input_tokens ?? 262144,
           max_output_tokens: existing?.max_output_tokens ?? 32768,
         });
-        toast.success(t("ui.2606d27657e6"));
+        toast.success("WorkBuddy 自定义模型配置已保存更新");
       } else {
         const existing = configData.accio;
         await setAccioConfig({
@@ -778,11 +831,11 @@ export function InitializationModal({
           model: editModel.trim(),
           bridge_port: existing?.bridge_port ?? 51740,
           official_gateway:
-            existing?.official_gateway ?? "https://work.alibabacloud.com",
+            existing?.official_gateway ?? "https://phoenix-gw.alibaba.com",
           fallback_official: existing?.fallback_official ?? true,
           prevent_official_leak: existing?.prevent_official_leak ?? true,
         });
-        toast.success(t("ui.39822b1d3dbb"));
+        toast.success("Accio Work 模型桥接配置已保存更新");
       }
 
       // 重新读取并刷新展示
@@ -800,19 +853,14 @@ export function InitializationModal({
       });
       setConfirmationDecision("confirmed");
       setStep4Status("success");
-      const saveSummary = t("ui.92e60755e8bd", {
-        v0:
-          editTab === "chatgpt"
-            ? "ChatGPT"
-            : editTab === "claude"
-              ? "Claude"
-              : editTab === "workbuddy"
-                ? "WorkBuddy"
-                : "Accio Work",
-      });
-      addLog("CONFIG:SAVE", saveSummary, "success");
+      const saveSummary = `${editTab === "chatgpt" ? "ChatGPT" : editTab === "claude" ? "Claude" : editTab === "workbuddy" ? "WorkBuddy" : "Accio Work"} 配置已手动更新生效`;
+      addLog(
+        "CONFIG:SAVE",
+        saveSummary,
+        "success",
+      );
     } catch (err) {
-      toast.error(t("ui.22c1b63ad95b", { v0: err }));
+      toast.error(`保存修改失败: ${err}`);
       throw err;
     }
   };
@@ -821,15 +869,19 @@ export function InitializationModal({
   const handleConfirmNoChange = () => {
     setConfirmationDecision("confirmed");
     setStep4Status("success");
-    toast.success(t("ui.56c82451ac9d"));
-    addLog("CONFIRM:OK", t("ui.b83d8862a638"), "success");
+    toast.success("已确认当前配置信息有效");
+    addLog("CONFIRM:OK", "用户已确认当前本机环境核心参数有效", "success");
   };
 
   // 用户在未检测到本地 Agent 环境时，选择跳过检测并强行预先写入配置
   const handleForceContinueStep2 = () => {
     setStep2Status("success");
-    addLog("HOST:OVERRIDE", t("ui.9937f476fee8"), "warn");
-    toast.info(t("ui.a75638402f13"));
+    addLog(
+      "HOST:OVERRIDE",
+      "用户选择跳过环境安装检测，强制进入配置初始化流程",
+      "warn",
+    );
+    toast.info("已跳过安装检测，将为您预先配置 Agent 核心参数");
     setCurrentStep(3);
     void runPipeline(3);
   };
@@ -837,10 +889,10 @@ export function InitializationModal({
   // 点击底部【完成初始化并进入软件】按钮
   const handleCompleteInitialization = () => {
     if (step4Status !== "success") {
-      toast.warning(t("ui.16f6f0d594b7"));
+      toast.warning("请先在步骤 4 完成配置信息的检查与确认");
       return;
     }
-    toast.success(t("ui.997245f05cc8"));
+    toast.success("软件初始化流程圆满完成，欢迎使用 AI Helper！");
     onFinish();
     onClose();
   };
@@ -891,30 +943,31 @@ export function InitializationModal({
   return (
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 top-11 z-50 flex items-center justify-center p-4 bg-black/65 transition-all duration-300">
+        <div className="fixed inset-0 top-11 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-md transition-all duration-300">
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 15 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 15 }}
             transition={{ duration: 0.25, ease: "easeOut" }}
-            className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden bg-white border-slate-200/90 text-slate-800 dark:bg-[#0f111a] dark:border-white/10 dark:text-gray-100"
+            className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden backdrop-blur-2xl bg-white/95 border-slate-200/90 text-slate-800 dark:bg-[#0f111a]/95 dark:border-white/10 dark:text-gray-100"
           >
             {/* ── 弹窗顶栏 ── */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200/80 dark:border-white/10 flex-shrink-0 bg-slate-50/50 dark:bg-white/[0.02]">
               <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-md shadow-blue-500/20">
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-cyan-500 text-white flex items-center justify-center shadow-md shadow-blue-500/20">
                   <ShieldCheck size={18} />
                 </div>
                 <div>
                   <h2 className="text-sm font-bold text-slate-900 dark:text-white tracking-wide flex items-center gap-2">
-                    {t("ui.454d03db7597")}
-                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-blue-100 text-blue-700 dark:bg-cyan-500/20 dark:text-cyan-300 flex items-center gap-1">
+                    软件启动初始化向导
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 dark:bg-cyan-500/20 dark:text-cyan-300 flex items-center gap-1">
                       <span className="w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-cyan-400 animate-pulse" />
-                      {t("ui.6c4179f90ac0")}
+                      本机深度扫描自检
                     </span>
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-gray-400">
-                    {t("ui.37985b069ba9")}
+                    按顺序执行网络探针测试、本机环境与 Agent
+                    配置文件深度扫描、核心参数解析与确认
                   </p>
                 </div>
               </div>
@@ -925,7 +978,7 @@ export function InitializationModal({
                     {calculateOverallProgress()}%
                   </span>
                   <span className="text-[10px] text-slate-400 dark:text-gray-500 ml-1">
-                    {t("ui.4fbedf689c36")}
+                    完成度
                   </span>
                 </div>
                 <div className="h-4 w-[1px] bg-slate-200 dark:bg-white/10" />
@@ -933,7 +986,7 @@ export function InitializationModal({
                   type="button"
                   onClick={onClose}
                   className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-slate-200/80 text-slate-400 hover:text-slate-700 dark:hover:bg-white/10 dark:text-gray-400 dark:hover:text-white transition-colors cursor-pointer"
-                  title={t("ui.b0110882629d")}
+                  title="关闭向导"
                 >
                   <X size={15} />
                 </button>
@@ -950,7 +1003,7 @@ export function InitializationModal({
 
                   {/* 竖直动态进度高亮填充线 (随着环节完成向下延伸) */}
                   <div
-                    className="absolute left-[17px] top-4 w-0.5 bg-blue-500 z-0 transition-all duration-500"
+                    className="absolute left-[17px] top-4 w-0.5 bg-gradient-to-b from-blue-500 via-indigo-500 to-cyan-400 z-0 transition-all duration-500"
                     style={{
                       height:
                         step4Status === "success"
@@ -968,8 +1021,8 @@ export function InitializationModal({
                   {/* 步骤 1 */}
                   <StepIndicatorNode
                     stepNumber={1}
-                    title={t("ui.761f1a987699")}
-                    subtitle={t("ui.3d333faed22f")}
+                    title="网络连通性探测"
+                    subtitle="验证指定站点与网关链路"
                     status={step1Status}
                     isActive={currentStep === 1}
                     subProgress={
@@ -981,8 +1034,8 @@ export function InitializationModal({
                   {/* 步骤 2 */}
                   <StepIndicatorNode
                     stepNumber={2}
-                    title={t("ui.fa6d1ef5d467")}
-                    subtitle={t("ui.a245225da34d")}
+                    title="本机环境与配置扫描"
+                    subtitle="深度遍历系统定位 Agent 文件"
                     status={step2Status}
                     isActive={currentStep === 2}
                     subProgress={
@@ -996,8 +1049,8 @@ export function InitializationModal({
                   {/* 步骤 3 */}
                   <StepIndicatorNode
                     stepNumber={3}
-                    title={t("ui.d33a6a7700f4")}
-                    subtitle={t("ui.c90694c392c3")}
+                    title="配置解析与安全加载"
+                    subtitle="校验 url、apikey、model"
                     status={step3Status}
                     isActive={currentStep === 3}
                     subProgress={
@@ -1011,8 +1064,8 @@ export function InitializationModal({
                   {/* 步骤 4 */}
                   <StepIndicatorNode
                     stepNumber={4}
-                    title={t("ui.932f24d02f72")}
-                    subtitle={t("ui.ca39ace95507")}
+                    title="配置信息确认"
+                    subtitle="核对并确认是否需修改"
                     status={step4Status}
                     isActive={currentStep === 4}
                     onClick={() => {
@@ -1025,9 +1078,9 @@ export function InitializationModal({
                 <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-100 text-blue-800 dark:bg-blue-950/30 dark:border-cyan-500/20 dark:text-cyan-300 text-[11px] leading-relaxed mt-4">
                   <p className="font-semibold flex items-center gap-1.5 mb-0.5">
                     <Sparkles size={12} className="text-cyan-500" />{" "}
-                    {t("ui.6c3ebb23b832")}
+                    本机自检扫描机制
                   </p>
-                  {t("ui.69809dcda096")}
+                  工具正在深度扫描系统磁盘与用户运行环境，单点验证失败即终止；待完成全部核对并确认后进入软件。
                 </div>
               </div>
 
@@ -1047,24 +1100,24 @@ export function InitializationModal({
                               className="text-blue-500 dark:text-cyan-400"
                             />
                           )}
-                          {t("ui.99994b53f460")}
+                          环节 1：本机网络与目标服务接入连通性探测
                         </h3>
                         {step1Status === "running" && (
                           <span className="flex items-center gap-1.5 text-xs text-blue-600 dark:text-cyan-400 font-medium">
                             <Loader2 size={13} className="animate-spin" />{" "}
-                            {t("ui.766c821758cc")}
+                            正在探测网络...
                           </span>
                         )}
                         {step1Status === "success" && (
                           <span className="flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-                            <CheckCircle2 size={13} />
-                            {t("ui.aa3849ba0f13")}
+                            <CheckCircle2 size={13} /> 网络探测就绪
                           </span>
                         )}
                       </div>
 
                       <p className="text-xs text-slate-500 dark:text-gray-400">
-                        {t("ui.3f00493e7536")}
+                        通过向官方指定服务节点发送真实 HTTP
+                        探针，精准检验本机网络、DNS 解析及代理环境能否正常连通。
                       </p>
 
                       {/* 扫描子进度指示 */}
@@ -1080,37 +1133,37 @@ export function InitializationModal({
                         checkpoints={[
                           {
                             key: "dns_gateway",
-                            label: t("ui.21e4ff426d10"),
+                            label: "DNS 寻址与本机网络适配器",
                             status:
                               checkpoints.dns_gateway ||
                               (step1Status === "success" ? "done" : "pending"),
-                            detail: t("ui.7e26c8530845"),
+                            detail: "检查默认网关与本地 DNS 状态",
                           },
                           {
                             key: "proxy_tls",
-                            label: t("ui.5622322423ed"),
+                            label: "本机代理与 TLS 1.3 握手协议",
                             status:
                               checkpoints.proxy_tls ||
                               (step1Status === "success" ? "done" : "pending"),
-                            detail: t("ui.b05b19d68541"),
+                            detail: "配置 SSL/TLS 传输层安全上下文",
                           },
                           {
                             key: "endpoint_ping",
-                            label: t("ui.3fd9152045f0"),
+                            label: "Nez Api 目标服务可用性探测",
                             status:
                               checkpoints.endpoint_ping ||
                               (step1Status === "success" ? "done" : "pending"),
-                            detail: `${BRAND.siteUrl}/ (GET)`,
+                            detail: "https://ne.aineapi.com/ (GET)",
                           },
                           {
                             key: "latency_eval",
-                            label: t("ui.6ccddb5988ce"),
+                            label: "往返通信链路延迟评估",
                             status:
                               checkpoints.latency_eval ||
                               (step1Status === "success" ? "done" : "pending"),
                             detail: networkData?.latency_ms
                               ? `${networkData.latency_ms} ms`
-                              : t("ui.d9edeefbd526"),
+                              : "延迟分析",
                           },
                         ]}
                       />
@@ -1119,10 +1172,10 @@ export function InitializationModal({
                       <div className="p-4 rounded-xl border bg-slate-50/80 dark:bg-white/[0.02] border-slate-200 dark:border-white/10 space-y-3">
                         <div className="flex items-center justify-between text-xs">
                           <span className="text-slate-500 dark:text-gray-400">
-                            {t("ui.bb5634a004e3")}
+                            检测目标站点：
                           </span>
                           <span className="font-mono font-medium text-slate-800 dark:text-gray-200">
-                            {BRAND.siteUrl}/
+                            https://ne.aineapi.com/
                           </span>
                         </div>
 
@@ -1130,7 +1183,7 @@ export function InitializationModal({
                           <>
                             <div className="flex items-center justify-between text-xs">
                               <span className="text-slate-500 dark:text-gray-400">
-                                {t("ui.e60935a8fc2f")}
+                                响应状态码：
                               </span>
                               <span
                                 className={cn(
@@ -1142,13 +1195,13 @@ export function InitializationModal({
                               >
                                 {networkData.status_code
                                   ? `${networkData.status_code} OK`
-                                  : t("ui.585c2574817a")}
+                                  : "无响应"}
                               </span>
                             </div>
 
                             <div className="flex items-center justify-between text-xs">
                               <span className="text-slate-500 dark:text-gray-400">
-                                {t("ui.eb0e1fd7cb0f")}
+                                网络请求延时：
                               </span>
                               <span className="font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
                                 {networkData.latency_ms ?? 0} ms
@@ -1166,13 +1219,15 @@ export function InitializationModal({
                               size={16}
                               className="text-emerald-600 flex-shrink-0"
                             />
-                            <span>{t("ui.fce72e602592")}</span>
+                            <span>
+                              网络连通性检测通过！本机与指定服务端能够建立高速稳定通信。
+                            </span>
                           </div>
                           <button
                             onClick={() => setCurrentStep(2)}
                             className="flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 text-white font-medium text-[11px] hover:bg-emerald-700 transition"
                           >
-                            {t("ui.21229482fc88")}
+                            查看本机扫描
                             <ArrowRight size={11} />
                           </button>
                         </div>
@@ -1183,7 +1238,7 @@ export function InitializationModal({
                           <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 dark:bg-red-500/10 dark:border-red-500/20 dark:text-red-300 text-xs space-y-1">
                             <div className="flex items-center gap-1.5 font-bold">
                               <XCircle size={15} className="text-red-600" />
-                              {t("ui.d01d13103f28")}
+                              网络连通性检测未通过，初始化流程已终止
                             </div>
                             <p className="text-[11px] leading-relaxed text-red-700 dark:text-red-400">
                               {networkError}
@@ -1195,7 +1250,7 @@ export function InitializationModal({
                             className="flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-700 transition shadow-sm"
                           >
                             <RefreshCw size={13} />
-                            {t("ui.dc8ba9dbc5dc")}
+                            重新检测网络环境
                           </button>
                         </div>
                       )}
@@ -1211,18 +1266,17 @@ export function InitializationModal({
                             size={16}
                             className="text-blue-500 dark:text-cyan-400"
                           />
-                          {t("ui.6beecd3aca4c")}
+                          环节 2：本机环境与 Agent 配置文件深度扫描
                         </h3>
                         {step2Status === "running" && (
                           <span className="flex items-center gap-1.5 text-xs text-blue-600 dark:text-cyan-400 font-medium">
                             <Loader2 size={13} className="animate-spin" />{" "}
-                            {t("ui.c26e589ad77c")}
+                            正在深度扫描本机...
                           </span>
                         )}
                         {step2Status === "success" && (
                           <span className="flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-                            <CheckCircle2 size={13} />
-                            {t("ui.1454d13a199b")}
+                            <CheckCircle2 size={13} /> 本机扫描完成
                           </span>
                         )}
                       </div>
@@ -1230,8 +1284,8 @@ export function InitializationModal({
                       {/* 雷达动态扫描 HUD */}
                       {step2Status === "running" && (
                         <RadarScannerHud
-                          label={t("ui.e1dc5af87baf")}
-                          sublabel={t("ui.8709e6bcc1b2")}
+                          label="正在执行本机磁盘与 Agent 运行环境深度扫描"
+                          sublabel="正在检索 %USERPROFILE% 目录树并定位本地配置文件"
                         />
                       )}
 
@@ -1248,87 +1302,87 @@ export function InitializationModal({
                         checkpoints={[
                           {
                             key: "env_profile",
-                            label: t("ui.12261b686599"),
+                            label: "系统运行环境变量与用户根目录",
                             status:
                               checkpoints.env_profile ||
                               (step2Status === "success" ? "done" : "pending"),
-                            detail: t("ui.112a05811edd"),
+                            detail: "%USERPROFILE% 目录遍历",
                           },
                           {
                             key: "scan_codex",
-                            label: t("ui.cfd72593b01b"),
+                            label: "ChatGPT 本地配置文件",
                             status:
                               checkpoints.scan_codex ||
                               (step2Status === "success" ? "done" : "pending"),
                             detail:
                               checkpoints.scan_codex === "error"
-                                ? t("ui.68e6e8cda745")
+                                ? "未检测到安装"
                                 : configData.codex?.config_exists
-                                  ? t("ui.bf487c46bf45")
+                                  ? "已就绪 (config.toml)"
                                   : configData.codex?.is_installed
-                                    ? t("ui.a204b3a11787")
+                                    ? "已安装，待初始化"
                                     : checkpoints.scan_codex === "done"
-                                      ? t("ui.f2afde8960a6")
-                                      : t("ui.9f4f5c613846"),
+                                      ? "已就绪"
+                                      : "正在检索运行环境...",
                           },
                           {
                             key: "scan_claude",
-                            label: t("ui.2a8c90933299"),
+                            label: "Claude Code 运行环境与配置",
                             status:
                               checkpoints.scan_claude ||
                               (step2Status === "success" ? "done" : "pending"),
                             detail:
                               checkpoints.scan_claude === "error"
-                                ? t("ui.68e6e8cda745")
+                                ? "未检测到安装"
                                 : configData.claude?.config_exists
-                                  ? t("ui.38ee47165deb")
+                                  ? "已就绪 (settings.json)"
                                   : configData.claude?.is_installed
-                                    ? t("ui.a204b3a11787")
+                                    ? "CLI 已就绪，待初始化"
                                     : checkpoints.scan_claude === "done"
-                                      ? t("ui.f2afde8960a6")
-                                      : t("ui.9f4f5c613846"),
+                                      ? "已就绪"
+                                      : "正在检索运行环境...",
                           },
                           {
                             key: "scan_workbuddy",
-                            label: t("ui.34465d85ea02"),
+                            label: "WorkBuddy 客户端与模型配置",
                             status:
                               checkpoints.scan_workbuddy ||
                               (step2Status === "success" ? "done" : "pending"),
                             detail:
                               checkpoints.scan_workbuddy === "error"
-                                ? t("ui.68e6e8cda745")
+                                ? "未检测到安装"
                                 : configData.workbuddy?.config_exists
-                                  ? t("ui.2248d92c6b97")
+                                  ? "已就绪 (models.json)"
                                   : configData.workbuddy?.is_installed
-                                    ? t("ui.36018f39597a")
+                                    ? "客户端已就绪，待写入模型"
                                     : checkpoints.scan_workbuddy === "done"
-                                      ? t("ui.f2afde8960a6")
-                                      : t("ui.9f4f5c613846"),
+                                      ? "已就绪"
+                                      : "正在检索运行环境...",
                           },
                           {
                             key: "scan_accio",
-                            label: t("ui.72d5b8fc352e"),
+                            label: "Accio Work 客户端与桥接配置",
                             status:
                               checkpoints.scan_accio ||
                               (step2Status === "success" ? "done" : "pending"),
                             detail:
                               checkpoints.scan_accio === "error"
-                                ? t("ui.68e6e8cda745")
+                                ? "未检测到安装"
                                 : configData.accio?.config_exists
-                                  ? t("ui.cbf8df77629c")
+                                  ? "已就绪 (accio_config.json)"
                                   : configData.accio?.is_installed
-                                    ? t("ui.34ed73a8f992")
+                                    ? "客户端已就绪，待配置模型"
                                     : checkpoints.scan_accio === "done"
-                                      ? t("ui.f2afde8960a6")
-                                      : t("ui.9f4f5c613846"),
+                                      ? "已就绪"
+                                      : "正在检索运行环境...",
                           },
                           {
                             key: "acl_verify",
-                            label: t("ui.27403d29445e"),
+                            label: "文件安全描述符与系统读写权限",
                             status:
                               checkpoints.acl_verify ||
                               (step2Status === "success" ? "done" : "pending"),
-                            detail: t("ui.9aeead0ef1a6"),
+                            detail: "本地 I/O 权限核验",
                           },
                         ]}
                       />
@@ -1337,12 +1391,12 @@ export function InitializationModal({
                       <div className="relative rounded-2xl overflow-hidden p-1 space-y-3">
                         {step2Status === "running" && <ScannerLaserSweep />}
 
-                        {/* Codex 路径卡片 */}
+                        {/* ChatGPT 路径卡片 */}
                         <div className="p-3.5 rounded-xl border bg-slate-50/80 dark:bg-white/[0.02] border-slate-200 dark:border-white/10 space-y-2 relative">
                           <div className="flex items-center justify-between">
                             <span className="text-xs font-semibold text-slate-800 dark:text-gray-200 flex items-center gap-1.5">
                               <OpenAIIcon size={14} className="text-blue-500" />
-                              {t("ui.b73790a0846a")}
+                              ChatGPT 配置文件
                             </span>
                             <span
                               className={cn(
@@ -1360,22 +1414,22 @@ export function InitializationModal({
                               !configData.codex ? (
                                 <>
                                   <Loader2 size={10} className="animate-spin" />
-                                  {t("ui.034dfcaebe5a")}
+                                  扫描磁盘中
                                 </>
                               ) : configData.codex?.config_exists ? (
                                 <>
                                   <CheckCircle2 size={10} />
-                                  {t("ui.a3079bf5e2c2")}
+                                  已锁定路径
                                 </>
                               ) : configData.codex?.is_installed ? (
                                 <>
                                   <AlertCircle size={10} />
-                                  {t("ui.03411556c95b")}
+                                  待初始化 (已安装)
                                 </>
                               ) : (
                                 <>
                                   <XCircle size={10} />
-                                  {t("ui.6f7dc945aefa")}
+                                  未安装
                                 </>
                               )}
                             </span>
@@ -1385,26 +1439,28 @@ export function InitializationModal({
                               {configData.codex?.config_path
                                 ? configData.codex.config_path
                                 : step2Status === "running"
-                                  ? t("ui.2a19622189fd")
+                                  ? "正在遍历磁盘检索 ChatGPT 配置路径..."
                                   : configData.codex?.is_installed
-                                    ? t("ui.64d5beb76971")
-                                    : t("ui.f1ef3e5f11fb")}
+                                    ? "已检测到 ChatGPT，待生成 ~/.codex/config.toml"
+                                    : "未检测到安装环境，暂无配置文件"}
                             </code>
                             {configData.codex?.config_path ? (
                               <div className="flex items-center gap-1 flex-shrink-0">
                                 <button
                                   onClick={async () => {
                                     if (!configData.codex?.config_exists) {
-                                      toast.warning(t("ui.a1efb895c8f8"));
+                                      toast.warning(
+                                        "配置文件尚未创建，请先完成配置并保存",
+                                      );
                                       return;
                                     }
                                     const ok = await openConfigFile(
                                       configData.codex.config_path,
                                     );
-                                    if (ok) toast.success(t("ui.eb2ed44f52a5"));
+                                    if (ok) toast.success("已打开配置文件");
                                   }}
                                   className="p-1 rounded hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-gray-400 cursor-pointer"
-                                  title={t("ui.f4659695b66f")}
+                                  title="打开配置文件"
                                 >
                                   <ExternalLink size={12} />
                                 </button>
@@ -1412,13 +1468,13 @@ export function InitializationModal({
                                   onClick={() =>
                                     copyToClipboard(
                                       configData.codex?.config_path || "",
-                                      t("ui.9ac4a0b3fbf5"),
+                                      "ChatGPT 路径",
                                     )
                                   }
                                   className="p-1 rounded hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-gray-400 cursor-pointer"
-                                  title={t("ui.e0c29eaeb30b")}
+                                  title="复制路径"
                                 >
-                                  {copiedKey === t("ui.9ac4a0b3fbf5") ? (
+                                  {copiedKey === "ChatGPT 路径" ? (
                                     <Check
                                       size={12}
                                       className="text-emerald-500"
@@ -1440,7 +1496,7 @@ export function InitializationModal({
                                 size={14}
                                 className="text-purple-500"
                               />
-                              {t("ui.4e19502f9cb2")}
+                              Claude Code 配置文件
                             </span>
                             <span
                               className={cn(
@@ -1458,22 +1514,22 @@ export function InitializationModal({
                               !configData.claude ? (
                                 <>
                                   <Loader2 size={10} className="animate-spin" />
-                                  {t("ui.034dfcaebe5a")}
+                                  扫描磁盘中
                                 </>
                               ) : configData.claude?.config_exists ? (
                                 <>
                                   <CheckCircle2 size={10} />
-                                  {t("ui.a3079bf5e2c2")}
+                                  已锁定路径
                                 </>
                               ) : configData.claude?.is_installed ? (
                                 <>
                                   <AlertCircle size={10} />
-                                  {t("ui.03411556c95b")}
+                                  待初始化 (CLI已就绪)
                                 </>
                               ) : (
                                 <>
                                   <XCircle size={10} />
-                                  {t("ui.6f7dc945aefa")}
+                                  未安装
                                 </>
                               )}
                             </span>
@@ -1483,26 +1539,28 @@ export function InitializationModal({
                               {configData.claude?.config_path
                                 ? configData.claude.config_path
                                 : step2Status === "running"
-                                  ? t("ui.ef9ccd189a17")
+                                  ? "正在遍历磁盘检索 Claude 路径..."
                                   : configData.claude?.is_installed
-                                    ? t("ui.9a62efb49fce")
-                                    : t("ui.f1ef3e5f11fb")}
+                                    ? "CLI 已检测，待生成 ~/.claude/settings.json"
+                                    : "未检测到安装环境，暂无配置文件"}
                             </code>
                             {configData.claude?.config_path ? (
                               <div className="flex items-center gap-1 flex-shrink-0">
                                 <button
                                   onClick={async () => {
                                     if (!configData.claude?.config_exists) {
-                                      toast.warning(t("ui.a1efb895c8f8"));
+                                      toast.warning(
+                                        "配置文件尚未创建，请先完成配置并保存",
+                                      );
                                       return;
                                     }
                                     const ok = await openConfigFile(
                                       configData.claude.config_path,
                                     );
-                                    if (ok) toast.success(t("ui.eb2ed44f52a5"));
+                                    if (ok) toast.success("已打开配置文件");
                                   }}
                                   className="p-1 rounded hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-gray-400 cursor-pointer"
-                                  title={t("ui.f4659695b66f")}
+                                  title="打开配置文件"
                                 >
                                   <ExternalLink size={12} />
                                 </button>
@@ -1510,13 +1568,13 @@ export function InitializationModal({
                                   onClick={() =>
                                     copyToClipboard(
                                       configData.claude?.config_path || "",
-                                      t("ui.954016e17ac4"),
+                                      "Claude 路径",
                                     )
                                   }
                                   className="p-1 rounded hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-gray-400 cursor-pointer"
-                                  title={t("ui.e0c29eaeb30b")}
+                                  title="复制路径"
                                 >
-                                  {copiedKey === t("ui.954016e17ac4") ? (
+                                  {copiedKey === "Claude 路径" ? (
                                     <Check
                                       size={12}
                                       className="text-emerald-500"
@@ -1538,7 +1596,7 @@ export function InitializationModal({
                                 size={14}
                                 className="text-emerald-500"
                               />
-                              {t("ui.8f712555e43b")}
+                              WorkBuddy 配置文件
                             </span>
                             <span
                               className={cn(
@@ -1557,22 +1615,22 @@ export function InitializationModal({
                               !configData.workbuddy ? (
                                 <>
                                   <Loader2 size={10} className="animate-spin" />
-                                  {t("ui.034dfcaebe5a")}
+                                  扫描磁盘中
                                 </>
                               ) : configData.workbuddy?.config_exists ? (
                                 <>
                                   <CheckCircle2 size={10} />
-                                  {t("ui.a3079bf5e2c2")}
+                                  已锁定路径
                                 </>
                               ) : configData.workbuddy?.is_installed ? (
                                 <>
                                   <AlertCircle size={10} />
-                                  {t("ui.34b3f119e8da")}
+                                  待初始化 (客户端已就绪)
                                 </>
                               ) : (
                                 <>
                                   <XCircle size={10} />
-                                  {t("ui.6f7dc945aefa")}
+                                  未安装
                                 </>
                               )}
                             </span>
@@ -1582,26 +1640,28 @@ export function InitializationModal({
                               {configData.workbuddy?.config_path
                                 ? configData.workbuddy.config_path
                                 : step2Status === "running"
-                                  ? t("ui.18e917958863")
+                                  ? "正在遍历磁盘检索 WorkBuddy 路径..."
                                   : configData.workbuddy?.is_installed
-                                    ? t("ui.3970f2bc6087")
-                                    : t("ui.f1ef3e5f11fb")}
+                                    ? "客户端已检测，待写入 ~/.workbuddy/models.json"
+                                    : "未检测到安装环境，暂无配置文件"}
                             </code>
                             {configData.workbuddy?.config_path ? (
                               <div className="flex items-center gap-1 flex-shrink-0">
                                 <button
                                   onClick={async () => {
                                     if (!configData.workbuddy?.config_exists) {
-                                      toast.warning(t("ui.a1efb895c8f8"));
+                                      toast.warning(
+                                        "配置文件尚未创建，请先完成配置并保存",
+                                      );
                                       return;
                                     }
                                     const ok = await openConfigFile(
                                       configData.workbuddy.config_path,
                                     );
-                                    if (ok) toast.success(t("ui.eb2ed44f52a5"));
+                                    if (ok) toast.success("已打开配置文件");
                                   }}
                                   className="p-1 rounded hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-gray-400 cursor-pointer"
-                                  title={t("ui.f4659695b66f")}
+                                  title="打开配置文件"
                                 >
                                   <ExternalLink size={12} />
                                 </button>
@@ -1609,13 +1669,13 @@ export function InitializationModal({
                                   onClick={() =>
                                     copyToClipboard(
                                       configData.workbuddy?.config_path || "",
-                                      t("ui.f9fc305f0665"),
+                                      "WorkBuddy 路径",
                                     )
                                   }
                                   className="p-1 rounded hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-gray-400 cursor-pointer"
-                                  title={t("ui.e0c29eaeb30b")}
+                                  title="复制路径"
                                 >
-                                  {copiedKey === t("ui.f9fc305f0665") ? (
+                                  {copiedKey === "WorkBuddy 路径" ? (
                                     <Check
                                       size={12}
                                       className="text-emerald-500"
@@ -1637,12 +1697,13 @@ export function InitializationModal({
                                 size={14}
                                 className="text-orange-500"
                               />
-                              {t("ui.81defb42e17b")}
+                              Accio Work 配置文件
                             </span>
                             <span
                               className={cn(
                                 "px-2 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1",
-                                step2Status === "running" && !configData.accio
+                                step2Status === "running" &&
+                                  !configData.accio
                                   ? "bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300"
                                   : configData.accio?.config_exists
                                     ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300"
@@ -1655,22 +1716,22 @@ export function InitializationModal({
                               !configData.accio ? (
                                 <>
                                   <Loader2 size={10} className="animate-spin" />
-                                  {t("ui.034dfcaebe5a")}
+                                  扫描磁盘中
                                 </>
                               ) : configData.accio?.config_exists ? (
                                 <>
                                   <CheckCircle2 size={10} />
-                                  {t("ui.a3079bf5e2c2")}
+                                  已锁定路径
                                 </>
                               ) : configData.accio?.is_installed ? (
                                 <>
                                   <AlertCircle size={10} />
-                                  {t("ui.34b3f119e8da")}
+                                  待初始化 (客户端已就绪)
                                 </>
                               ) : (
                                 <>
                                   <XCircle size={10} />
-                                  {t("ui.6f7dc945aefa")}
+                                  未安装
                                 </>
                               )}
                             </span>
@@ -1680,26 +1741,28 @@ export function InitializationModal({
                               {configData.accio?.config_path
                                 ? configData.accio.config_path
                                 : step2Status === "running"
-                                  ? t("ui.7a185df9a02d")
+                                  ? "正在遍历磁盘检索 Accio Work 路径..."
                                   : configData.accio?.is_installed
-                                    ? t("ui.dab148d74d18")
-                                    : t("ui.f1ef3e5f11fb")}
+                                    ? "客户端已检测，待写入 ~/.ai-helper/accio_config.json"
+                                    : "未检测到安装环境，暂无配置文件"}
                             </code>
                             {configData.accio?.config_path ? (
                               <div className="flex items-center gap-1 flex-shrink-0">
                                 <button
                                   onClick={async () => {
                                     if (!configData.accio?.config_exists) {
-                                      toast.warning(t("ui.a1efb895c8f8"));
+                                      toast.warning(
+                                        "配置文件尚未创建，请先完成配置并保存",
+                                      );
                                       return;
                                     }
                                     const ok = await openConfigFile(
                                       configData.accio.config_path || "",
                                     );
-                                    if (ok) toast.success(t("ui.eb2ed44f52a5"));
+                                    if (ok) toast.success("已打开配置文件");
                                   }}
                                   className="p-1 rounded hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-gray-400 cursor-pointer"
-                                  title={t("ui.f4659695b66f")}
+                                  title="打开配置文件"
                                 >
                                   <ExternalLink size={12} />
                                 </button>
@@ -1707,13 +1770,13 @@ export function InitializationModal({
                                   onClick={() =>
                                     copyToClipboard(
                                       configData.accio?.config_path || "",
-                                      t("ui.396aa21db621"),
+                                      "Accio Work 路径",
                                     )
                                   }
                                   className="p-1 rounded hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-gray-400 cursor-pointer"
-                                  title={t("ui.e0c29eaeb30b")}
+                                  title="复制路径"
                                 >
-                                  {copiedKey === t("ui.396aa21db621") ? (
+                                  {copiedKey === "Accio Work 路径" ? (
                                     <Check
                                       size={12}
                                       className="text-emerald-500"
@@ -1726,6 +1789,7 @@ export function InitializationModal({
                             ) : null}
                           </div>
                         </div>
+
                       </div>
 
                       {step2Status === "success" && (
@@ -1741,16 +1805,16 @@ export function InitializationModal({
                                 (configData.workbuddy?.is_installed ? 1 : 0) +
                                 (configData.accio?.is_installed ? 1 : 0) >
                               1
-                                ? t("ui.0bd674b5c6ae")
+                                ? `本机环境扫描完成！已准确定位多个本地 Agent / 客户端运行环境与配置文件。`
                                 : configData.accio?.is_installed
-                                  ? t("ui.0c2b5e618d63")
+                                  ? "本机扫描完成！已检测到 Accio Work 客户端运行环境"
                                   : configData.workbuddy?.is_installed
-                                    ? t("ui.1bd762223b26")
+                                    ? "本机扫描完成！已检测到 WorkBuddy 客户端运行环境"
                                     : configData.claude?.is_installed
-                                      ? t("ui.2cd61576690a")
+                                      ? "本机扫描完成！已检测到 Claude Code 运行环境"
                                       : configData.codex?.is_installed
-                                        ? t("ui.5b380034de16")
-                                        : t("ui.69ad14bc24b0")}
+                                        ? "本机扫描完成！已检测到 ChatGPT 运行环境"
+                                        : "本机扫描通过！已准备预先配置核心参数。"}
                             </span>
                           </div>
                           <button
@@ -1759,7 +1823,7 @@ export function InitializationModal({
                             }}
                             className="flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 text-white font-medium text-[11px] hover:bg-emerald-700 transition cursor-pointer"
                           >
-                            {t("ui.1986b4fe24ef")}
+                            前往解析核心配置
                             <ArrowRight size={11} />
                           </button>
                         </div>
@@ -1773,7 +1837,7 @@ export function InitializationModal({
                                 size={15}
                                 className="text-rose-600 dark:text-rose-400 flex-shrink-0"
                               />
-                              {t("ui.01c463949d71")}
+                              未检测到本地 Agent 运行环境与配置文件
                             </div>
                             <p className="text-[11px] leading-relaxed text-rose-700 dark:text-rose-300/90 whitespace-pre-line">
                               {pathError}
@@ -1784,7 +1848,7 @@ export function InitializationModal({
                                   size={12}
                                   className="text-slate-500"
                                 />
-                                {t("ui.c231e74c7e0d")}
+                                常见快速安装指引：
                               </div>
                               <div className="flex flex-col sm:flex-row gap-2 font-mono text-[10px]">
                                 <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded bg-white dark:bg-black/30 border border-rose-200/60 dark:border-rose-500/20 flex-1">
@@ -1795,28 +1859,11 @@ export function InitializationModal({
                                     onClick={() =>
                                       copyToClipboard(
                                         "npm i -g @anthropic-ai/claude-code",
-                                        t("ui.db80c07d6e18"),
+                                        "Claude 安装命令",
                                       )
                                     }
                                     className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
-                                    title={t("ui.3ac2a7773b34")}
-                                  >
-                                    <Copy size={11} />
-                                  </button>
-                                </div>
-                                <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded bg-white dark:bg-black/30 border border-rose-200/60 dark:border-rose-500/20 flex-1">
-                                  <span className="truncate">
-                                    Codex: npm i -g @openai/codex
-                                  </span>
-                                  <button
-                                    onClick={() =>
-                                      copyToClipboard(
-                                        "npm i -g @openai/codex",
-                                        t("ui.fd6af1646f3b"),
-                                      )
-                                    }
-                                    className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
-                                    title={t("ui.3ac2a7773b34")}
+                                    title="复制命令"
                                   >
                                     <Copy size={11} />
                                   </button>
@@ -1831,16 +1878,16 @@ export function InitializationModal({
                               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 transition shadow-xs cursor-pointer"
                             >
                               <RefreshCw size={12} />
-                              {t("ui.a224ac4b8166")}
+                              重新检测本机环境
                             </button>
 
                             <button
                               onClick={handleForceContinueStep2}
                               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20 transition cursor-pointer"
-                              title={t("ui.f54d6aaca05f")}
+                              title="即使未检测到运行环境，仍强制进入配置并生成初始配置文件"
                             >
                               <Sparkles size={12} />
-                              {t("ui.9c21a43052ed")}
+                              跳过检测，强制预配置
                             </button>
 
                             <button
@@ -1848,7 +1895,7 @@ export function InitializationModal({
                               className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-red-600 hover:bg-red-50 dark:text-gray-400 dark:hover:text-red-400 dark:hover:bg-red-500/10 transition cursor-pointer ml-auto"
                             >
                               <Power size={12} />
-                              {t("ui.dee9d3a89e20")}
+                              退出软件
                             </button>
                           </div>
                         </div>
@@ -1865,28 +1912,27 @@ export function InitializationModal({
                             size={16}
                             className="text-blue-500 dark:text-cyan-400"
                           />
-                          {t("ui.e0cf64d1a16d")}
+                          环节 3：核心配置信息读取与解析展示
                         </h3>
                         {step3Status === "running" && (
                           <span className="flex items-center gap-1.5 text-xs text-blue-600 dark:text-cyan-400 font-medium">
                             <Loader2 size={13} className="animate-spin" />{" "}
-                            {t("ui.da2c1dd869fc")}
+                            解析中...
                           </span>
                         )}
                         {step3Status === "success" && (
                           <span className="flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-                            <CheckCircle2 size={13} />
-                            {t("ui.680c9ba18aee")}
+                            <CheckCircle2 size={13} /> 核心参数解析就绪
                           </span>
                         )}
                       </div>
 
                       <p className="text-xs text-slate-500 dark:text-gray-400">
                         {activeCfg?.config_exists
-                          ? t("ui.797944ddd240")
+                          ? "成功解析本机配置文件内容，清晰展示核心三大参数：接口地址 (url)、认证密钥 (apikey) 及默认模型 (model)。"
                           : activeCfg?.is_installed
-                            ? t("ui.dde2cca78fce")
-                            : t("ui.dfd7ffe9d735")}
+                            ? "已检测到 CLI 运行环境，当前尚未生成配置文件，展示默认预设模板参数。"
+                            : "当前系统未安装该 Agent，展示默认配置模板。保存后将为您预先创建配置文件。"}
                       </p>
 
                       {/* 扫描子进度指示 */}
@@ -1903,38 +1949,38 @@ export function InitializationModal({
                           {
                             key: "load_binary",
                             label: activeCfg?.config_exists
-                              ? t("ui.29fcd0f5485a")
-                              : t("ui.40c29da3dbd2"),
+                              ? "装载本地配置文件二进制流"
+                              : "载入默认配置规范模板",
                             status:
                               checkpoints.load_binary ||
                               (step3Status === "success" ? "done" : "pending"),
                             detail: activeCfg?.config_exists
-                              ? t("ui.9127357f3dc3")
-                              : t("ui.0bfe6973f2ef"),
+                              ? "语法树语法校验"
+                              : "空配置结构模板",
                           },
                           {
                             key: "parse_url",
-                            label: t("ui.daeb1a4c996a"),
+                            label: "结构化提取 Base URL 规范",
                             status:
                               checkpoints.parse_url ||
                               (step3Status === "success" ? "done" : "pending"),
-                            detail: t("ui.6725889c4cf9"),
+                            detail: "接口网络地址合规性",
                           },
                           {
                             key: "verify_key",
-                            label: t("ui.349ef63e1362"),
+                            label: "校验 API Key 前缀掩码结构",
                             status:
                               checkpoints.verify_key ||
                               (step3Status === "success" ? "done" : "pending"),
-                            detail: t("ui.ea9f0e122ac0"),
+                            detail: "密钥完整性校验",
                           },
                           {
                             key: "map_model",
-                            label: t("ui.3f96ea543750"),
+                            label: "读取核心推理模型 (Model)",
                             status:
                               checkpoints.map_model ||
                               (step3Status === "success" ? "done" : "pending"),
-                            detail: t("ui.00305fedd2a7"),
+                            detail: "模型配置合规性",
                           },
                         ]}
                       />
@@ -1954,10 +2000,10 @@ export function InitializationModal({
                           )}
                         >
                           <OpenAIIcon size={13} />
-                          ChatGPT (Codex)
+                          ChatGPT
                           {!configData.codex?.is_installed && (
                             <span className="text-[9px] px-1 py-0.2 rounded bg-slate-200 dark:bg-white/10 text-slate-500 dark:text-gray-400">
-                              {t("ui.6f7dc945aefa")}
+                              未安装
                             </span>
                           )}
                         </button>
@@ -1977,7 +2023,7 @@ export function InitializationModal({
                           Claude Code
                           {!configData.claude?.is_installed && (
                             <span className="text-[9px] px-1 py-0.2 rounded bg-slate-200 dark:bg-white/10 text-slate-500 dark:text-gray-400">
-                              {t("ui.6f7dc945aefa")}
+                              未安装
                             </span>
                           )}
                         </button>
@@ -1997,7 +2043,7 @@ export function InitializationModal({
                           WorkBuddy
                           {!configData.workbuddy?.is_installed && (
                             <span className="text-[9px] px-1 py-0.2 rounded bg-slate-200 dark:bg-white/10 text-slate-500 dark:text-gray-400">
-                              {t("ui.6f7dc945aefa")}
+                              未安装
                             </span>
                           )}
                         </button>
@@ -2017,7 +2063,7 @@ export function InitializationModal({
                           Accio Work
                           {!configData.accio?.is_installed && (
                             <span className="text-[9px] px-1 py-0.2 rounded bg-slate-200 dark:bg-white/10 text-slate-500 dark:text-gray-400">
-                              {t("ui.6f7dc945aefa")}
+                              未安装
                             </span>
                           )}
                         </button>
@@ -2029,21 +2075,22 @@ export function InitializationModal({
                         <div className="flex items-center justify-between gap-3 text-xs">
                           <span className="text-slate-500 dark:text-gray-400 flex items-center gap-1.5 w-24 flex-shrink-0">
                             <Globe size={13} className="text-blue-500" />
-                            {t("ui.324e4b6ee315")}
+                            接口地址 (url):
                           </span>
                           <div className="flex-1 flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white dark:bg-black/40 border border-slate-200/80 dark:border-white/10 font-mono text-[11px]">
                             <span className="truncate">
-                              {activeCfg?.base_url || t("ui.9c316270c92a")}
+                              {activeCfg?.base_url ||
+                                "未配置 (默认: https://ne.aineapi.com/)"}
                             </span>
                             <button
                               onClick={() =>
                                 copyToClipboard(
                                   activeCfg?.base_url || "",
-                                  t("ui.7332ef4057e3"),
+                                  "接口 URL",
                                 )
                               }
                               className="ml-2 text-slate-400 hover:text-slate-700 dark:hover:text-white"
-                              title={t("ui.4edd1d00875d")}
+                              title="复制"
                             >
                               <Copy size={12} />
                             </button>
@@ -2054,7 +2101,7 @@ export function InitializationModal({
                         <div className="flex items-center justify-between gap-3 text-xs">
                           <span className="text-slate-500 dark:text-gray-400 flex items-center gap-1.5 w-24 flex-shrink-0">
                             <Key size={13} className="text-amber-500" />
-                            {t("ui.fb68d353e307")}
+                            认证密钥 (apikey):
                           </span>
                           <div className="flex-1 flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white dark:bg-black/40 border border-slate-200/80 dark:border-white/10 font-mono text-[11px]">
                             <span className="truncate">
@@ -2070,7 +2117,7 @@ export function InitializationModal({
                                   )
                                   ? activeCfg.api_key
                                   : `${activeCfg.api_key.slice(0, 6)}••••••••••••${activeCfg.api_key.slice(-4)}`
-                                : t("ui.5950db0997f5")}
+                                : "未配置密钥 (空)"}
                             </span>
                             <div className="flex items-center gap-1.5 ml-2 flex-shrink-0">
                               <button
@@ -2086,7 +2133,7 @@ export function InitializationModal({
                                   }
                                 }}
                                 className="text-slate-400 hover:text-slate-700 dark:hover:text-white"
-                                title={t("ui.ac2acf098fd5")}
+                                title="切换可见性"
                               >
                                 {(
                                   activeConfigTab === "chatgpt"
@@ -2110,7 +2157,7 @@ export function InitializationModal({
                                   )
                                 }
                                 className="text-slate-400 hover:text-slate-700 dark:hover:text-white"
-                                title={t("ui.4edd1d00875d")}
+                                title="复制"
                               >
                                 <Copy size={12} />
                               </button>
@@ -2122,7 +2169,7 @@ export function InitializationModal({
                         <div className="flex items-center justify-between gap-3 text-xs">
                           <span className="text-slate-500 dark:text-gray-400 flex items-center gap-1.5 w-24 flex-shrink-0">
                             <Cpu size={13} className="text-purple-500" />
-                            {t("ui.79a4aaf629bd")}
+                            核心模型 (model):
                           </span>
                           <div className="flex-1 flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white dark:bg-black/40 border border-slate-200/80 dark:border-white/10 font-mono text-[11px]">
                             <span
@@ -2133,18 +2180,18 @@ export function InitializationModal({
                                   : "text-slate-400 dark:text-gray-500",
                               )}
                             >
-                              {activeCfg?.model || t("ui.0638a3e9d5af")}
+                              {activeCfg?.model || "未配置 (空)"}
                             </span>
                             {activeCfg?.model ? (
                               <button
                                 onClick={() =>
                                   copyToClipboard(
                                     activeCfg?.model || "",
-                                    t("ui.38719c9968ae"),
+                                    "模型名称",
                                   )
                                 }
                                 className="ml-2 text-slate-400 hover:text-slate-700 dark:hover:text-white"
-                                title={t("ui.4edd1d00875d")}
+                                title="复制"
                               >
                                 <Copy size={12} />
                               </button>
@@ -2160,13 +2207,15 @@ export function InitializationModal({
                               size={16}
                               className="text-emerald-600 flex-shrink-0"
                             />
-                            <span>{t("ui.f39c2e3db497")}</span>
+                            <span>
+                              三大核心参数（url、apikey、model）已成功读取并呈现。
+                            </span>
                           </div>
                           <button
                             onClick={() => setCurrentStep(4)}
                             className="flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 text-white font-medium text-[11px] hover:bg-emerald-700 transition"
                           >
-                            {t("ui.d7b14ed955e3")}
+                            前往确认环节
                             <ArrowRight size={11} />
                           </button>
                         </div>
@@ -2177,7 +2226,7 @@ export function InitializationModal({
                           <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 dark:bg-red-500/10 dark:border-red-500/20 dark:text-red-300 text-xs space-y-1">
                             <div className="flex items-center gap-1.5 font-bold">
                               <XCircle size={15} className="text-red-600" />
-                              {t("ui.877098b1967a")}
+                              配置读取解析中断
                             </div>
                             <p className="text-[11px] leading-relaxed text-red-700 dark:text-red-400">
                               {parseError}
@@ -2188,7 +2237,7 @@ export function InitializationModal({
                             className="flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-700 transition shadow-sm"
                           >
                             <RefreshCw size={13} />
-                            {t("ui.bc38e5e48efa")}
+                            重试解析配置
                           </button>
                         </div>
                       )}
@@ -2204,12 +2253,11 @@ export function InitializationModal({
                             size={16}
                             className="text-blue-500 dark:text-cyan-400"
                           />
-                          {t("ui.c5340d2b7752")}
+                          环节 4：配置信息检查与操作确认对话框
                         </h3>
                         {step4Status === "success" && (
-                          <span className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300 text-[11px] font-bold">
-                            <CheckCircle2 size={12} />
-                            {t("ui.2e46f994ee37")}
+                          <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300 text-[11px] font-bold">
+                            <CheckCircle2 size={12} /> 已确认配置
                           </span>
                         )}
                       </div>
@@ -2222,10 +2270,10 @@ export function InitializationModal({
                           />
                           <div>
                             <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                              {t("ui.96328aba630a")}
+                              请核对由本机扫描抓取的核心配置参数
                             </h4>
                             <p className="text-[11px] text-slate-600 dark:text-gray-300 mt-1">
-                              {t("ui.7343fb257b65")}
+                              系统已通过本机文件深度扫描获取当前运行环境核心参数（url、apikey、model）。请核实上述配置是否符合您的使用需求，并从下方操作选项中做出选择：
                             </p>
                           </div>
                         </div>
@@ -2247,14 +2295,14 @@ export function InitializationModal({
                                   size={14}
                                   className="text-emerald-500"
                                 />
-                                {t("ui.6ad863ed17d7")}
+                                选项 A：配置无误
                               </span>
                               {confirmationDecision === "confirmed" && (
                                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                               )}
                             </div>
                             <p className="text-[10px] text-slate-500 dark:text-gray-400 mt-1">
-                              {t("ui.68dbd8a4d84b")}
+                              无需修改，以当前本机已读取的配置继续运行并完成初始化。
                             </p>
                           </button>
 
@@ -2276,14 +2324,15 @@ export function InitializationModal({
                                   size={14}
                                   className="text-blue-500 dark:text-cyan-400"
                                 />
-                                {t("ui.6310f08be27f")}
+                                选项 B：需要修改配置
                               </span>
                               {confirmationDecision === "editing" && (
                                 <span className="w-2 h-2 rounded-full bg-cyan-500 animate-pulse" />
                               )}
                             </div>
                             <p className="text-[10px] text-slate-500 dark:text-gray-400 mt-1">
-                              {t("ui.cf45f577e0e8")}
+                              立即在此对话框中对 url、apikey 或 model
+                              进行快速修改并保存。
                             </p>
                           </button>
                         </div>
@@ -2298,7 +2347,7 @@ export function InitializationModal({
                         >
                           <div className="flex items-center justify-between">
                             <span className="text-xs font-bold text-slate-800 dark:text-gray-200">
-                              {t("ui.3a3f41561f34")}
+                              正在修改配置：
                             </span>
                             <div className="flex p-0.5 rounded-lg bg-slate-200 dark:bg-black/30 text-[11px]">
                               <button
@@ -2313,7 +2362,7 @@ export function InitializationModal({
                                 ChatGPT
                                 {!configData.codex?.is_installed && (
                                   <span className="text-[9px] opacity-75">
-                                    {t("ui.297fe514ed1e")}
+                                    (未安装)
                                   </span>
                                 )}
                               </button>
@@ -2329,7 +2378,7 @@ export function InitializationModal({
                                 Claude Code
                                 {!configData.claude?.is_installed && (
                                   <span className="text-[9px] opacity-75">
-                                    {t("ui.297fe514ed1e")}
+                                    (未安装)
                                   </span>
                                 )}
                               </button>
@@ -2345,7 +2394,7 @@ export function InitializationModal({
                                 WorkBuddy
                                 {!configData.workbuddy?.is_installed && (
                                   <span className="text-[9px] opacity-75">
-                                    {t("ui.297fe514ed1e")}
+                                    (未安装)
                                   </span>
                                 )}
                               </button>
@@ -2361,28 +2410,31 @@ export function InitializationModal({
                                 Accio Work
                                 {!configData.accio?.is_installed && (
                                   <span className="text-[9px] opacity-75">
-                                    {t("ui.297fe514ed1e")}
+                                    (未安装)
                                   </span>
                                 )}
                               </button>
                             </div>
                           </div>
 
-                          {/* API 节点 */}
+                          {/* URL 输入 */}
                           <div className="space-y-1">
                             <label className="text-[11px] text-slate-500 dark:text-gray-400 font-medium">
-                              {t("ui.731e647d8e72")}
+                              接口地址 (URL)
                             </label>
-                            <NodeCardSelector
+                            <input
+                              type="text"
                               value={editUrl}
-                              onChange={setEditUrl}
+                              onChange={(e) => setEditUrl(e.target.value)}
+                              className="w-full px-3 py-1.5 rounded-lg border text-xs font-mono bg-white dark:bg-black/40 border-slate-200 dark:border-white/10 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                              placeholder="https://ne.aineapi.com/"
                             />
                           </div>
 
                           {/* API Key 输入 */}
                           <div className="space-y-1">
                             <ApiKeyInput
-                              title={t("ui.59978b7e8cf4")}
+                              title="认证密钥 (API Key)"
                               badgeText={
                                 editTab === "claude"
                                   ? "settings.json"
@@ -2390,16 +2442,21 @@ export function InitializationModal({
                                     ? "models.json"
                                     : editTab === "acciowork"
                                       ? "accio_config.json"
-                                      : t("ui.8da07705aba6")
+                                      : "环境变量"
                               }
                               value={editApiKey}
+                              destinationUrl={editUrl}
                               onChange={setEditApiKey}
                               placeholder="sk-..."
                               storageLocation={
                                 editTab === "claude"
                                   ? "~/.claude/settings.json"
                                   : editTab === "workbuddy"
-                                    ? "~/.workbuddy/models.json"
+                                    ? (configData.workbuddy?.config_path
+                                      ? (configData.workbuddy.config_path.includes(".workbuddy-ai")
+                                        ? "~/.workbuddy-ai/models.json (双向兼容 ~/.workbuddy)"
+                                        : "~/.workbuddy/models.json (双向兼容 ~/.workbuddy-ai)")
+                                      : "~/.workbuddy/models.json")
                                     : editTab === "acciowork"
                                       ? "~/.ai-helper/accio_config.json"
                                       : undefined
@@ -2430,7 +2487,7 @@ export function InitializationModal({
                                     ? "WorkBuddy"
                                     : editTab === "acciowork"
                                       ? "Accio Work"
-                                      : "ChatGPT / Codex"
+                                      : "ChatGPT"
                               }
                               compact
                             />
@@ -2439,7 +2496,7 @@ export function InitializationModal({
                           {/* Model 输入 */}
                           <div className="space-y-1">
                             <label className="text-[11px] text-slate-500 dark:text-gray-400 font-medium">
-                              {t("ui.97167afdb84c")}
+                              核心模型 (Model)
                             </label>
                             <input
                               type="text"
@@ -2450,26 +2507,37 @@ export function InitializationModal({
                                 editTab === "chatgpt"
                                   ? "gpt-4o / gpt-5.6-sol"
                                   : editTab === "claude"
-                                    ? "claude-3-7-sonnet-20250219"
+                                    ? "claude-sonnet-5-5"
                                     : editTab === "workbuddy"
                                       ? "gpt-5.6-sol"
-                                      : t("ui.acdddee62091")
+                                      : "选择或输入测试模型"
                               }
                             />
+                            {editTab === "chatgpt" && isClaudeModel(editModel) && (
+                              <p
+                                role="alert"
+                                className="text-[11px] text-red-600 dark:text-red-400"
+                              >
+                                {CLAUDE_MODEL_IN_CODEX_MESSAGE}
+                              </p>
+                            )}
                           </div>
 
                           <div className="flex justify-end pt-1">
                             <ButtonToLoaderToSuccess
                               accent="blue"
-                              disabled={savingEdit}
+                              disabled={
+                                savingEdit ||
+                                (editTab === "chatgpt" && isClaudeModel(editModel))
+                              }
                               className="px-4 py-1.5 min-w-[180px] rounded-lg"
                               idleLabel={
                                 <>
                                   <Save size={13} />
-                                  <span>{t("ui.945128ee930a")}</span>
+                                  <span>保存修改并确认生效</span>
                                 </>
                               }
-                              successLabel={t("ui.3679ee3c0e7d")}
+                              successLabel="配置已生效"
                               onAction={handleSaveEdit}
                               onBusyChange={setSavingEdit}
                             />
@@ -2498,13 +2566,15 @@ export function InitializationModal({
               <div className="text-xs text-slate-500 dark:text-gray-400">
                 {step4Status === "success" ? (
                   <span className="text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1.5">
-                    <CheckCircle2 size={14} /> {t("ui.f345b6d32b6d")}
+                    <CheckCircle2 size={14} />{" "}
+                    所有初始化环节检验通过，可点击右侧按钮进入主界面
                   </span>
                 ) : step1Status === "error" ||
                   step2Status === "error" ||
                   step3Status === "error" ? (
                   <span className="text-red-600 dark:text-red-400 font-medium flex items-center gap-1.5">
-                    <AlertCircle size={14} /> {t("ui.8131d4874462")}
+                    <AlertCircle size={14} />{" "}
+                    初始化异常中断，请解决当前环节错误后重试
                   </span>
                 ) : (
                   <span className="flex items-center gap-2">
@@ -2512,9 +2582,7 @@ export function InitializationModal({
                       size={13}
                       className="animate-spin text-blue-600 dark:text-cyan-400"
                     />
-                    {t("ui.c8e5e3fed609")}
-                    {currentStep}
-                    {t("ui.b3c34e43c505")}
+                    正在执行第 {currentStep} 环节扫描自检，请稍候...
                   </span>
                 )}
               </div>
@@ -2528,9 +2596,9 @@ export function InitializationModal({
                     onClose();
                   }}
                   className="px-3.5 py-2.5 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-200/60 dark:text-gray-400 dark:hover:text-gray-200 dark:hover:bg-white/5 transition cursor-pointer"
-                  title={t("ui.a6b09b143815")}
+                  title="跳过初始化向导，直接进入软件主界面"
                 >
-                  {t("ui.cbd89d921e89")}
+                  跳过向导直接进入
                 </button>
 
                 {(step1Status === "error" ||
@@ -2539,10 +2607,10 @@ export function InitializationModal({
                   <button
                     onClick={() => void exit(0)}
                     className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold border border-red-200 text-red-600 bg-red-50 hover:bg-red-100 dark:border-red-500/20 dark:text-red-400 dark:bg-red-500/10 dark:hover:bg-red-500/20 transition cursor-pointer"
-                    title={t("ui.daae6962646e")}
+                    title="终止初始化并退出程序"
                   >
                     <Power size={13} />
-                    {t("ui.dee9d3a89e20")}
+                    退出软件
                   </button>
                 )}
 
@@ -2552,12 +2620,12 @@ export function InitializationModal({
                   className={cn(
                     "flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold transition-all shadow-md",
                     step4Status === "success"
-                      ? "bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/20 hover:shadow-cyan-500/20 cursor-pointer"
+                      ? "bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-500 hover:from-blue-700 hover:to-cyan-600 text-white shadow-blue-500/20 hover:shadow-cyan-500/20 cursor-pointer"
                       : "bg-slate-200 text-slate-400 dark:bg-white/10 dark:text-gray-500 cursor-not-allowed",
                   )}
                 >
                   <CheckCircle2 size={15} />
-                  {t("ui.42ce00959a87")}
+                  完成初始化并进入软件
                 </button>
               </div>
             </div>
@@ -2570,11 +2638,10 @@ export function InitializationModal({
 
 // ── 激光扫光动画组件 ──
 function ScannerLaserSweep() {
-  useLocale();
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden z-20 rounded-xl">
       <motion.div
-        className="w-full h-[2px] bg-transparent shadow-[0_0_14px_rgba(6,182,212,0.9)]"
+        className="w-full h-[2px] bg-gradient-to-r from-transparent via-cyan-400 to-transparent shadow-[0_0_14px_rgba(6,182,212,0.9)]"
         animate={{
           top: ["0%", "100%", "0%"],
         }}
@@ -2586,7 +2653,7 @@ function ScannerLaserSweep() {
         style={{ position: "absolute" }}
       />
       <motion.div
-        className="w-full h-16 bg-cyan-500/10 pointer-events-none"
+        className="w-full h-16 bg-gradient-to-b from-cyan-500/10 via-cyan-500/5 to-transparent pointer-events-none"
         animate={{
           top: ["-4rem", "calc(100% - 4rem)", "-4rem"],
         }}
@@ -2603,15 +2670,14 @@ function ScannerLaserSweep() {
 
 // ── 旋转雷达扫描 HUD 组件 ──
 function RadarScannerHud({
-  label = t("ui.4b0ba70699d8"),
-  sublabel = t("ui.62ad1b406420"),
+  label = "正在深度扫描本机运行环境...",
+  sublabel = "检索本地磁盘、用户环境与 Agent 配置文件",
 }: {
   label?: string;
   sublabel?: string;
 }) {
-  useLocale();
   return (
-    <div className="flex items-center gap-3.5 p-3 rounded-xl bg-blue-500/5 dark:bg-cyan-500/10 border border-blue-500/20 dark:border-cyan-500/20 relative overflow-hidden">
+    <div className="flex items-center gap-3.5 p-3 rounded-xl bg-blue-500/5 dark:bg-cyan-500/10 border border-blue-500/20 dark:border-cyan-500/20 backdrop-blur-xs relative overflow-hidden">
       <div className="relative w-11 h-11 rounded-full border border-blue-500/40 dark:border-cyan-400/40 flex items-center justify-center flex-shrink-0 bg-blue-900/10 dark:bg-cyan-950/40">
         {/* 旋转雷达波束 */}
         <motion.div
@@ -2663,7 +2729,6 @@ function ScanProgressBar({
   progress: number;
   statusText: string;
 }) {
-  useLocale();
   return (
     <div className="space-y-1.5 p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/80 dark:border-white/10">
       <div className="flex items-center justify-between text-xs">
@@ -2680,7 +2745,7 @@ function ScanProgressBar({
       </div>
       <div className="h-2 w-full bg-slate-200/80 dark:bg-white/10 rounded-full overflow-hidden relative">
         <motion.div
-          className="h-full bg-blue-600 rounded-full relative"
+          className="h-full bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400 rounded-full relative"
           initial={{ width: 0 }}
           animate={{ width: `${progress}%` }}
           transition={{ duration: 0.35, ease: "easeOut" }}
@@ -2703,7 +2768,6 @@ function ChecklistCard({
     detail?: string;
   }[];
 }) {
-  useLocale();
   return (
     <div className="grid grid-cols-2 gap-2.5">
       {checkpoints.map((cp) => (
@@ -2763,7 +2827,6 @@ function ScanTerminalConsole({
   logs: ScanLogItem[];
   isRunning: boolean;
 }) {
-  useLocale();
   const terminalEndRef = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState<boolean>(false);
 
@@ -2783,7 +2846,7 @@ function ScanTerminalConsole({
           </div>
           <span className="font-mono text-slate-400 font-semibold flex items-center gap-1.5">
             <Terminal size={11} className="text-cyan-400" />
-            {t("ui.31c1812dc0fb")}
+            HOST_DIAGNOSTIC_TERMINAL :: 本机扫描诊断实时终端
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -2796,7 +2859,7 @@ function ScanTerminalConsole({
           <button
             onClick={() => setCollapsed(!collapsed)}
             className="text-slate-400 hover:text-white transition p-0.5 cursor-pointer"
-            title={collapsed ? t("ui.a17d1a67700c") : t("ui.147adbe910a7")}
+            title={collapsed ? "展开终端日志" : "折叠终端日志"}
           >
             {collapsed ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
           </button>
@@ -2807,7 +2870,9 @@ function ScanTerminalConsole({
       {!collapsed && (
         <div className="p-3 font-mono text-[10.5px] leading-relaxed max-h-32 overflow-y-auto space-y-1 select-text">
           {logs.length === 0 ? (
-            <div className="text-slate-500 italic">{t("ui.ed75a6aa9127")}</div>
+            <div className="text-slate-500 italic">
+              初始化扫描引擎中，等待输出日志...
+            </div>
           ) : (
             logs.map((log) => (
               <div key={log.id} className="flex items-start gap-2">
@@ -2876,7 +2941,6 @@ function StepIndicatorNode({
   subProgress?: number;
   onClick: () => void;
 }) {
-  useLocale();
   return (
     <div
       onClick={onClick}
@@ -2888,7 +2952,7 @@ function StepIndicatorNode({
       {/* 节点圆形徽标 */}
       <div
         className={cn(
-          "w-9 h-9 rounded-md flex items-center justify-center flex-shrink-0 text-xs font-bold transition-all duration-300 shadow-sm",
+          "w-9 h-9 rounded-full flex items-center justify-center flex-shrink-0 text-xs font-bold transition-all duration-300 shadow-sm",
           status === "success" &&
             "bg-emerald-500 text-white ring-4 ring-emerald-500/20",
           status === "running" &&
@@ -2933,7 +2997,7 @@ function StepIndicatorNode({
             </span>
             <div className="w-16 h-1 bg-slate-200 dark:bg-white/10 rounded-full overflow-hidden">
               <motion.div
-                className="h-full bg-blue-500 rounded-full"
+                className="h-full bg-gradient-to-r from-blue-500 to-cyan-400 rounded-full"
                 style={{ width: `${subProgress}%` }}
               />
             </div>

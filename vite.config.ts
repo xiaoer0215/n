@@ -1,43 +1,29 @@
 import path from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import fs from "node:fs";
-
-const catalog = JSON.parse(fs.readFileSync("brands/versions.json", "utf8"));
-const repository = process.env.GITHUB_REPOSITORY?.split("/").pop();
-const brandId = process.env.AI_HELPER_BRAND_ID ||
-  ({ u: "uocode", n: "nez-api", y: "yusr" }[repository || ""] || catalog.default);
-const brand = catalog.versions.find((item: { id: string; enabled: boolean }) => item.id === brandId && item.enabled);
-if (!brand) throw new Error(`Unknown brand: ${brandId}`);
-const version = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
 
 export default defineConfig({
-  define: {
-    __APP_BRAND__: JSON.stringify(brand),
-    "import.meta.env.VITE_APP_VERSION": JSON.stringify(version),
-  },
   root: "src",
   publicDir: path.resolve(__dirname, "public"),
-  plugins: [react(), {
-    name: "brand-html-title",
-    transformIndexHtml(html) {
-      const title = brand.productName.replace(/[&<>\"]/g, (value: string) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[value]!));
-      return html.replace(/<title>.*?<\/title>/, `<title>${title}</title>`);
-    },
-  }],
+  plugins: [react()],
   base: "./",
   build: {
     outDir: "../dist",
     emptyOutDir: true,
   },
   server: {
-    port: 5173,
+    port: 3000,
     strictPort: true,
   },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
     },
+  },
+  // 窗口右下角显示的构建时间和发布标签（package-macos.sh 构建时设置 AI_HELPER_RELEASE_TAG）
+  define: {
+    __APP_BUILD_TIME__: JSON.stringify(new Date().toISOString()),
+    __APP_RELEASE_TAG__: JSON.stringify(process.env.AI_HELPER_RELEASE_TAG ?? ""),
   },
   clearScreen: false,
   envPrefix: ["VITE_", "TAURI_"],
